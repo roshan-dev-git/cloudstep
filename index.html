@@ -664,7 +664,7 @@ panel('Training center',row(btn('Service consoles','directory()','primary')+btn(
 function svcLink(k){return '<button class="svcLink" onclick="service('+quote(k)+')">'+icon(k)+esc(k)+'</button>'}
 function service(k){chosenKind=k;selected='';A.recent=[k,...A.recent.filter(t=>t!==k)].slice(0,12);save();if(core[k])return desk(core[k][1],k==='Subnet'?'subnets':'');desk(11)}
 function directory(q=''){filterHub='All';catalogueQuery=q;desk(15)}
-function browse(){return panel('Browse AWS training services','<input id="catalogSearch" type=text placeholder="Find by service, resource or operation" value="'+esc(catalogueQuery)+'" oninput="catalogueQuery=this.value;listCatalog()"><div id="servicesList"></div>')}
+function browse(){return row(btn('❯_ CloudShell','openCloudShell()'))+panel('Browse AWS training services','<input id="catalogSearch" type=text placeholder="Find by service, resource or operation" value="'+esc(catalogueQuery)+'" oninput="catalogueQuery=this.value;listCatalog()"><div id="servicesList"></div>')}
 function listCatalog(){return portalCatalog()}
 function legacyCatalog(){let q=catalogueQuery.toLowerCase(),hits=kinds.filter(k=>k.toLowerCase().includes(q)),steps=models.map((x,i)=>({...x,index:i})).filter(({s,f})=>[s.name,s.op,f.name].join(' ').toLowerCase().includes(q));$('servicesList').innerHTML='<h3>Account services ('+hits.length+')</h3><div class="svcgrid">'+hits.map(k=>row(btn(A.fav.includes(k)?'★':'☆','favorite('+quote(k)+')','plain star')+svcLink(k))).join('')+'</div><hr><h3>Modeled operations ('+steps.length+')</h3><p>Use an individual operation in an application, or launch the complete guided workflow.</p>'+steps.map(({s,f,index,i})=>item(s.name,s.op+' · '+f.name,btn('Create resource','modelForm('+index+')')+btn('Guided workflow','createStack('+i+',false)'))).join('')}
 function favorite(k){A.fav=A.fav.includes(k)?A.fav.filter(x=>x!==k):A.fav.concat(k);save();listCatalog();topBar()}
@@ -819,10 +819,10 @@ default:throw Error('Unsupported resource')
 }
 return input}
 function topBar(){
-$('nav').innerHTML='<div class="topline"><button class="brand" onclick="desk(0)">Cloudstep<span>SIMULATOR</span></button>'+btn('⠿ &nbsp; Services','directory()')+'<div class="querybox"><input id="universal" type=text autocomplete="off" placeholder="⌕   Search services, resources, and applications    [Alt+S]" onfocus="suggest()" oninput="suggest()" onkeydown="keySearch(event)"><div id="suggestions" hidden></div></div><span class="push location">Asia Pacific (Mumbai)</span>'+btn('Learner ▾','accountMenu()')+'</div><div class="quickbar">'+A.fav.map(svcLink).join('')+btn('＋','directory()')+'</div>'
+$('nav').innerHTML='<div class="topline"><button class="brand" onclick="desk(0)">Cloudstep<span>SIMULATOR</span></button>'+btn('⠿ &nbsp; Services','directory()')+'<div class="querybox"><input id="universal" type=text autocomplete="off" placeholder="⌕   Search services, resources, and applications    [Alt+S]" onfocus="suggest()" oninput="suggest()" onkeydown="keySearch(event)"><div id="suggestions" hidden></div></div><button onclick="openCloudShell()" title="CloudShell" aria-label="CloudShell" style="white-space:nowrap">❯_ <span class="location">CloudShell</span></button><span class="push location">Asia Pacific (Mumbai)</span>'+btn('Learner ▾','accountMenu()')+'</div><div class="quickbar">'+A.fav.map(svcLink).join('')+btn('＋','directory()')+'</div>'
 }
 function suggest(){let q=val('universal').toLowerCase(),p=$('suggestions'),match=t=>t.toLowerCase().includes(q);p.hidden=false
-p.innerHTML='<small>Services</small>'+kinds.filter(match).slice(0,7).map(svcLink).join('')+A.apps.filter(x=>match(x.name)).slice(0,3).map(x=>callBtn('Application · '+x.name,'openApp',x.id)).join('')+pool().filter(y=>match(y.r.name+' '+y.id)).slice(0,4).map(y=>resourceLink(y)).join('')+models.map((m,i)=>({...m,i})).filter(m=>searchMatch(m.i,q)).slice(0,4).map(m=>btn(esc(m.s.name)+' · '+esc(m.s.op),'openStation('+m.i+')')).join('')+btn('See all matching services','directory(val(&quot;universal&quot;))')}
+p.innerHTML='<small>Services</small>'+(match('CloudShell')?btn('CloudShell','openCloudShell()'):'')+kinds.filter(match).slice(0,7).map(svcLink).join('')+A.apps.filter(x=>match(x.name)).slice(0,3).map(x=>callBtn('Application · '+x.name,'openApp',x.id)).join('')+pool().filter(y=>match(y.r.name+' '+y.id)).slice(0,4).map(y=>resourceLink(y)).join('')+models.map((m,i)=>({...m,i})).filter(m=>searchMatch(m.i,q)).slice(0,4).map(m=>btn(esc(m.s.name)+' · '+esc(m.s.op),'openStation('+m.i+')')).join('')+btn('See all matching services','directory(val(&quot;universal&quot;))')}
 function keySearch(e){if(e.key==='Escape')$('suggestions').hidden=true;if(e.key==='Enter')$('suggestions').querySelector('button')?.click()}
 function accountMenu(){let p=$('suggestions');p.hidden=false;p.innerHTML='<strong>Learner · local training account</strong><p>This simulator has no AWS connection. All resources are stored in your browser.</p>'+btn('Study dashboard','go(0)')+btn('Practice exam','go(2)')+btn('Activity log','desk(7)')}
 document.addEventListener('click',e=>{if($('suggestions')&&!e.target.closest('.topline'))$('suggestions').hidden=true})
@@ -2458,4 +2458,4 @@ return '<div class="listener12">'+row([10,2,1,0].map(n=>assetButton(get(n))).joi
 }
 
 go(4)
-</script></html>
+</script><script src="cloudshell.js"></script></html>
