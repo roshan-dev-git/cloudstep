@@ -1,42 +1,10 @@
 import { hash, need, type State } from '../model'
 import { bill } from '../sim/compute'
 import { openSession } from '../sim/guest'
-import { createBucket, deleteBucket } from '../sim/s3'
+import * as cfn from './cfn'
+import { SAMPLES } from './cfn-samples'
 import { submit } from '../sim/shell'
-import { kindOf, area, chance, chk, clip, instances, int, json, many, multi, n, nameOf, of, sel, steps, t, time, usd, type Ctx, type Item, type Out, type Row, type Service, type V } from './kit'
-
-const TEMPLATE = `{
-  "Parameters": { "Prefix": { "Default": "shop" } },
-  "Resources": {
-    "Orders": { "Type": "AWS::SQS::Queue", "Properties": { "QueueName": "\${Prefix}-orders", "VisibilityTimeout": 45 } },
-    "Files": { "Type": "AWS::S3::Bucket", "Properties": { "BucketName": "\${Prefix}-files-123" } },
-    "Table": { "Type": "AWS::DynamoDB::Table", "DependsOn": "Orders", "Properties": { "TableName": "\${Prefix}-table", "PartitionKey": "id" } },
-    "News": { "Type": "AWS::SNS::Topic", "Properties": { "TopicName": "\${Prefix}-news" } }
-  },
-  "Outputs": { "Queue": "Orders" }
-}`
-/** CloudFormation type → [kind, name property, settings]. */
-const TYPES: Record<string, [string, string, (p: any) => V]> = {
-  'AWS::SQS::Queue': ['queue', 'QueueName', p => ({ type: p.FifoQueue ? 'fifo' : 'standard', visibility: String(p.VisibilityTimeout ?? 30), wait: String(p.ReceiveMessageWaitTimeSeconds ?? 0), delay: '0', retention: '4', dlq: '', maxReceives: '3', policy: 'services' })],
-  'AWS::SNS::Topic': ['topic', 'TopicName', () => ({ type: 'standard' })],
-  'AWS::DynamoDB::Table': ['table', 'TableName', p => ({ pk: p.PartitionKey ?? 'id', sk: p.SortKey ?? '', mode: 'on-demand', rcu: '5', wcu: '5', class: 'Standard' })],
-  'AWS::Lambda::Function': ['function', 'FunctionName', p => ({ runtime: p.Runtime ?? 'nodejs22.x', code: 'echo', role: p.Role ?? '', target: '', bucket: '', memory: String(p.MemorySize ?? 128), timeout: String(p.Timeout ?? 3), subnet: '' })],
-  'AWS::Kinesis::Stream': ['stream', 'Name', p => ({ mode: 'provisioned', shards: String(p.ShardCount ?? 1), retention: '1' })],
-  'AWS::Logs::LogGroup': ['log-group', 'LogGroupName', p => ({ retention: String(p.RetentionInDays ?? 0) })],
-}
-interface Made { logical: string; type: string; name: string; id: string; body: string }
-function parse(text: string) { const x = json(text, 'The template'); need(x.Resources && Object.keys(x.Resources).length, 'Template format error: at least one resource is needed.'); for (const [k, r] of Object.entries<any>(x.Resources)) need(r.Type === 'AWS::S3::Bucket' || TYPES[r.Type], `Unrecognized resource type ${r.Type} in ${k}. This simulator supports ${['AWS::S3::Bucket', ...Object.keys(TYPES)].join(', ')}.`); return x }
-const fill = (x: any, p: any) => JSON.parse(JSON.stringify(x).replace(/\$\{(\w+)\}/g, (_m, k) => p[k]?.Default ?? k))
-const order = (r: Record<string, any>) => { const out: string[] = [], add = (k: string, path: string[] = []) => { need(!path.includes(k), 'Circular dependency between resources: ' + [...path, k].join(', ')); if (out.includes(k) || !r[k]) return; for (const d of [r[k].DependsOn ?? []].flat()) add(d, [...path, k]); out.push(k) }; Object.keys(r).forEach(k => add(k)); return out }
-function make(c: Ctx, logical: string, r: any, stack: string): Made {
-  const name = r.Properties?.[r.Type === 'AWS::S3::Bucket' ? 'BucketName' : TYPES[r.Type][1]] ?? `${stack}-${logical}`.toLowerCase(), body = JSON.stringify(r)
-  if (r.Type === 'AWS::S3::Bucket') { c.core((s, now) => createBucket(s, name, now)); return { logical, type: r.Type, name, id: '', body } }
-  const [key, , settings] = TYPES[r.Type], kind = kindOf(key)!
-  need(!c.list(key).some(i => i.name === name), `${name} already exists.`)
-  const made = kind.create!(c, settings(r.Properties ?? {}), name)!
-  return { logical, type: r.Type, name, id: c.add(key, name, made.d, made).id, body }
-}
-function unmake(c: Ctx, m: Made) { if (m.type === 'AWS::S3::Bucket') { if (c.s.buckets.some(b => b.name === m.name)) c.core((s, now) => deleteBucket(s, m.name, now)) } else if (c.find(m.id)) c.drop(m.id) }
+import { roles, area, chance, chk, instances, int, many, multi, n, nameOf, of, sel, steps, t, time, usd, type Ctx, type Item, type Out, type Row, type Service } from './kit'
 
 const monthly = (s: State, now: number) => bill(s, now).hourly * 730
 const inside = (s: State, id: string) => { const i = s.instances.find(x => x.id === id); need(i?.state === 'running', 'The instance is not running.'); need(i!.role && s.roles.find(r => r.name === i!.role)?.policies.some(p => /SSM|Administrator/.test(p)), `${i!.name} is not managed by Systems Manager. Attach a role with AmazonSSMManagedInstanceCore.`); return i! }
@@ -49,16 +17,32 @@ const STRATEGIES: [string, number, number, string][] = [['Backup and restore', 1
 const PILLARS: Record<string, string[]> = { 'Operational excellence': ['We make changes through code', 'We practise failures'], Security: ['Every person has MFA', 'Data is encrypted'], Reliability: ['The system runs in several zones', 'We test restoring backups'], 'Performance efficiency': ['We use managed or serverless services', 'We measure before we choose'], 'Cost optimization': ['We turn off what we do not use', 'We use Savings Plans or Spot'], Sustainability: ['We right-size instances', 'We delete old data'] }
 
 export const management: Service[] = [
-  { key: 'cloudformation', name: 'CloudFormation', group: 'Management', about: 'Create resources from a template', prefix: 'cloudformation', notBuilt: 'YAML, nested stacks and most resource types.', kinds: [{
-    key: 'stack', one: 'Stack', many: 'Stacks', about: 'You describe what you want, and CloudFormation creates it in the right order. If one resource fails, it removes the others. The resources are real in this simulator: look for them in SQS, S3, DynamoDB and SNS.', names: /^[A-Za-z][\w-]*$/, fields: [area('template', 'Template (JSON)', TEMPLATE)],
-    create: (c, v, name) => { const x = parse(v.template), r = fill(x.Resources, x.Parameters ?? {}), made: Made[] = []; for (const k of order(r)) try { made.push(make(c, k, r[k], name)) } catch (e) { throw new Error(`ROLLBACK_COMPLETE: ${k} failed (${(e as Error).message}) ${made.length} created resources were deleted.`) } return { ms: 2500, d: { template: v.template, made, outputs: x.Outputs ?? {} } } },
-    facts: i => [['Resources', i.d.made.length], ['Outputs', Object.entries(i.d.outputs).map(([k, v]) => `${k} = ${i.d.made.find((m: Made) => m.logical === v)?.name ?? clip(v)}`).join(', ')], ['Drift', i.d.drift ?? 'Not checked']], tables: i => [['Resources', i.d.made.map((m: Made) => ({ 'Logical ID': m.logical, Type: m.type, 'Physical ID': m.name }))]],
+  { key: 'cloudformation', name: 'CloudFormation', group: 'Management', about: 'Create resources from a template', prefix: 'cloudformation', kinds: [{
+    key: 'stack', one: 'Stack', many: 'Stacks', about: 'You describe what you want in YAML or JSON, and CloudFormation creates it in the right order. If one resource fails, it removes the others. The resources are real in this simulator: look for them on the pages of VPC, EC2, S3, SQS and the others.', names: /^[A-Za-z][\w-]*$/, fields: [area('template', 'Template (YAML or JSON)', SAMPLES.serverless, 'Functions such as !Ref, !Sub, !GetAtt, !Join, !If, !FindInMap and !ImportValue work.'), area('params', 'Parameters', '', 'One per line, such as Prefix=shop. Empty uses the defaults.'), sel('role', 'Service role', roles('cloudformation.amazonaws.com'), 'With a service role, a user can create the stack without permission for each resource. The user needs iam:PassRole.', 'None: use my own permissions')],
+    create: (c, v, name) => ({ ms: 2500, d: cfn.build(c, v.template, name, v.params ?? '', v.role ?? '') }),
+    facts: i => [['Resources', i.d.made.length], ['Service role', i.d.role], ['Drift', i.d.drift ?? 'Not checked'], ['Termination protection', i.d.protect ? 'On' : 'Off']],
+    tables: (i, s) => [['Resources', i.d.made.map((m: cfn.Made) => ({ 'Logical ID': m.logical, Type: m.type, 'Physical ID': m.id && m.id !== m.name ? `${m.name} (${m.id})` : m.name, State: cfn.isGone(s, m) ? 'Deleted by hand' : 'OK' }))], ['Outputs', Object.entries<string>(i.d.outputs).map(([Key, Value]) => ({ Key, Value, Export: Object.entries(i.d.exports ?? {}).find(([, x]) => x === Value)?.[0] ?? '–' })), 'None.'], ['Events', i.d.events ?? [], 'None.']],
     acts: [
-      { label: 'Update stack', fields: [{ ...area('template', 'New template (JSON)'), from: i => i.d.template }, chk('preview', 'Only show the change set', true)], run: (c, i, v): Out => { const x = parse(v.template), r = fill(x.Resources, x.Parameters ?? {}), old: Made[] = i.d.made, rows: Row[] = [...order(r).map(k => ({ Resource: k, Change: !old.some(m => m.logical === k) ? 'Add' : old.find(m => m.logical === k)!.body === JSON.stringify(r[k]) ? 'None' : 'Replace' })), ...old.filter(m => !r[m.logical]).map(m => ({ Resource: m.logical, Change: 'Remove' }))]; if (v.preview) return rows; let made = old; for (const y of rows) { const was = made.find(m => m.logical === y.Resource); if (y.Change === 'None') continue; if (was) { unmake(c, was); made = made.filter(m => m !== was) } if (y.Change !== 'Remove') made = [...made, make(c, String(y.Resource), r[y.Resource], i.name)] } c.patch(i.id, { made, template: v.template }); return rows } },
-      { label: 'Detect drift', iam: 'DetectStackDrift', run: (c, i) => { const gone = i.d.made.filter((m: Made) => (m.type === 'AWS::S3::Bucket' ? !c.s.buckets.some(b => b.name === m.name) : !c.find(m.id))); c.patch(i.id, { drift: gone.length ? 'Drifted' : 'In sync' }); return gone.length ? 'Deleted outside CloudFormation: ' + gone.map((m: Made) => m.name).join(', ') : 'Every resource matches the template.' } },
-      { label: 'Show diagram', iam: 'GetTemplate', run: (_c, i) => i.d.made.map((m: Made) => { const d = [JSON.parse(m.body).DependsOn ?? []].flat(); return `[${m.type.split('::').slice(1).join(' ')}] ${m.logical}${d.length ? '  ──needs──>  ' + d.join(', ') : ''}` }).join('\n') },
+      { label: 'Update stack', fields: [{ ...area('template', 'New template'), from: i => i.d.template }, { ...area('params', 'Parameters'), from: i => i.d.params }, chk('preview', 'Only show the change set', true)], run: (c, i, v): Out => {
+        const x = cfn.parse(v.template), old: cfn.Made[] = i.d.made, w = cfn.world(c, x, i.name, v.params ?? '', old), r = cfn.wanted(w, x), ids = cfn.order(r), moved = new Set<string>()
+        const paramsNow = JSON.stringify(w.params), paramsOld = JSON.stringify(cfn.parameters(cfn.parse(i.d.template), i.d.params ?? ''))
+        for (const k of ids) { const was = old.find(m => m.logical === k); if (!was) continue; const uses = /"Ref"|"Fn::/.test(was.body) && paramsNow !== paramsOld; if (was.body !== JSON.stringify(r[k]) || (uses && Object.keys(x.Parameters ?? {}).some(p => new RegExp(`"Ref":"${p}"|\\$\\{${p}\\}`).test(was.body))) || cfn.needs(r, r[k]).some(d => moved.has(d))) moved.add(k) }
+        const rows: Row[] = [...ids.map(k => ({ Resource: k, Change: !old.some(m => m.logical === k) ? 'Add' : moved.has(k) ? 'Replace' : 'None' })), ...old.filter(m => !r[m.logical]).map(m => ({ Resource: m.logical, Change: 'Remove' }))]
+        if (v.preview) return rows
+        for (const m of [...old].reverse()) if (moved.has(m.logical) || !r[m.logical]) { cfn.unmake(c, m); w.made = w.made.filter(y => y !== m) }
+        for (const k of ids) if (!w.made.some(m => m.logical === k)) try { w.made.push(cfn.make(w, k, r[k], i.d.role)) } catch (e) { throw new Error(`UPDATE_ROLLBACK_COMPLETE: ${k} failed (${(e as Error).message}) The stack is as it was.`) }
+        c.patch(i.id, { made: w.made, template: v.template, params: v.params, ...cfn.outputs(w, x), events: [...(i.d.events ?? []), ...rows.filter(y => y.Change !== 'None').map(y => ({ Resource: y.Resource, Type: r[String(y.Resource)]?.Type ?? '–', Status: y.Change === 'Remove' ? 'DELETE_COMPLETE' : 'UPDATE_COMPLETE' }))].slice(-60) }); return rows } },
+      { label: 'Detect drift', iam: 'DetectStackDrift', run: (c, i) => { const gone = i.d.made.filter((m: cfn.Made) => cfn.isGone(c.s, m)); c.patch(i.id, { drift: gone.length ? 'Drifted' : 'In sync' }); return gone.length ? 'Deleted outside CloudFormation: ' + gone.map((m: cfn.Made) => m.name).join(', ') : 'Every resource matches the template.' } },
+      { label: 'Show diagram', iam: 'GetTemplate', run: (_c, i) => { const all = Object.fromEntries(i.d.made.map((m: cfn.Made) => [m.logical, JSON.parse(m.body)])); return i.d.made.map((m: cfn.Made) => { const d = cfn.needs(all, all[m.logical]); return `[${m.type.split('::').slice(1).join(' ')}] ${m.logical}${d.length ? '  ──needs──>  ' + d.join(', ') : ''}` }).join('\n') } },
+      { label: 'Change termination protection', iam: 'UpdateTerminationProtection', run: (c, i) => c.patch(i.id, { protect: !i.d.protect }) },
     ],
-    remove: (c, i) => { for (const m of [...i.d.made].reverse()) unmake(c, m) },
+    remove: (c, i) => { need(!i.d.protect, 'Termination protection is on.'); const used = c.list('stack').find(x => x.id !== i.id && Object.keys(i.d.exports ?? {}).some(e => x.d.template.includes(e))); need(!used, `Export of ${i.name} is in use by ${used?.name}.`); for (const m of [...i.d.made].reverse()) cfn.unmake(c, m) },
+  }, {
+    key: 'template', one: 'Template', many: 'Example templates', about: 'Two complete templates to read, change and use. Copy one into Create stack, or create the stack here.', seed: 'web-server', fields: [sel('which', 'Example', [['web', 'Web server in its own VPC'], ['serverless', 'Queue, table, bucket and topic']])], create: (_c, v) => ({ d: { text: SAMPLES[v.which] } }), facts: i => [['Lines', i.d.text.split('\n').length]],
+    acts: [{ label: 'Validate template', fields: [{ ...area('text', 'Template'), from: i => i.d.text }], run: (c, i, v) => { const x = cfn.parse(v.text); c.patch(i.id, { text: v.text }); return `Valid. Creation order: ${cfn.order(x.Resources).join(' → ')}` } }, { label: 'Create stack from template', iam: 'CreateStack', fields: [t('stack', 'Stack name', 'web-stack'), area('params', 'Parameters', '')], run: (c, i, v) => { need(/^[A-Za-z][\w-]*$/.test(v.stack), 'Use letters, digits and hyphens.'); need(!c.list('stack').some(x => x.name === v.stack), `Stack [${v.stack}] already exists`); const d = cfn.build(c, i.d.text, v.stack, v.params, ''); c.add('stack', v.stack, d, { ms: 2500 }); return d.events } }],
+  }, {
+    key: 'stack-set', one: 'StackSet', many: 'StackSets', about: 'Creates the same stack in many accounts and Regions with one action. With AWS Organizations, new accounts can get it automatically. This simulator has one account, so the other copies are only listed.', fields: [sel('stack', 'Stack to copy', of('stack')), t('accounts', 'Accounts', '222233334444, 555566667777'), multi('regions', 'Regions', ['ap-south-1', 'eu-west-1', 'us-east-1']), n('fail', 'Failures to accept', 0), chk('auto', 'Deploy to new accounts automatically', true)],
+    create: (c, v) => { const x = c.get(v.stack, 'Choose a stack.'), a = many(v.accounts); need(a.length && a.every(y => /^\d{12}$/.test(y)), 'An account ID has 12 digits.'); need(v.regions, 'Choose at least one Region.'); return { ms: 5000, d: { of: x.name, accounts: a, regions: many(v.regions), auto: v.auto, version: 1 } } }, facts: i => [['Stack', i.d.of], ['Copies', i.d.accounts.length * i.d.regions.length], ['New accounts', i.d.auto ? 'Automatic' : 'By hand']], tables: i => [['Stack instances', i.d.accounts.flatMap((Account: string) => i.d.regions.map((Region: string) => ({ Account, Region, Status: 'CURRENT', Version: i.d.version })))]], acts: [{ label: 'Add account', iam: 'CreateStackInstances', fields: [t('account', 'Account ID', '888899990000')], run: (c, i, v) => { need(/^\d{12}$/.test(v.account), 'An account ID has 12 digits.'); c.patch(i.id, { accounts: [...new Set([...i.d.accounts, v.account])] }) } }, { label: 'Update all copies', iam: 'UpdateStackSet', run: (c, i) => { c.patch(i.id, { version: i.d.version + 1 }); return `Updated ${i.d.accounts.length * i.d.regions.length} stacks, Region by Region.` } }],
   }] },
   { key: 'systems-manager', name: 'Systems Manager', group: 'Management', about: 'Run commands and patch many servers', prefix: 'ssm', notBuilt: 'State Manager. Session Manager is under EC2 > Connect, and Parameter Store has its own page.', kinds: [
     { key: 'run-document', one: 'Command document', many: 'Run Command', about: 'Runs a script on many instances through the SSM Agent, without SSH or open ports. Output can go to S3 or CloudWatch Logs.', fields: [area('script', 'Shell commands', 'yum install -y httpd\nsystemctl start httpd\nuptime')], create: (_c, v) => { need(v.script, 'Enter a command.'); return { d: v } }, facts: i => [['Commands', i.d.script.split('\n').length], ['Last run', i.d.last]],

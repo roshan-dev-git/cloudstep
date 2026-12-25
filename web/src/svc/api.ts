@@ -139,7 +139,7 @@ export const API: Record<string, Record<string, Op>> = {
   },
   cloudformation: {
     ListStacks: c => ({ StackSummaries: c.list('stack').map(i => ({ StackName: i.name, StackStatus: 'CREATE_COMPLETE' })) }),
-    CreateStack: (c, p) => ({ StackId: arn('cloudformation', 'stack/' + make(c, 'stack', p.StackName, given({ template: body(p.TemplateBody) })).name) }),
+    CreateStack: (c, p) => ({ StackId: arn('cloudformation', 'stack/' + make(c, 'stack', p.StackName, given({ template: body(p.TemplateBody), role: p.RoleARN?.split('/').pop(), params: (p.Parameters ?? []).map((x: P) => `${x.ParameterKey}=${x.ParameterValue}`).join('\n') })).name) }),
     DescribeStacks: (c, p) => ({ Stacks: c.list('stack').filter(i => !p.StackName || i.name === p.StackName).map(i => ({ StackName: i.name, StackStatus: 'CREATE_COMPLETE', Outputs: i.d.outputs })) }), DeleteStack: (c, p) => drop(c, find(c, 'stack', p.StackName, 'ValidationError')),
     DescribeStackResources: (c, p) => ({ StackResources: (find(c, 'stack', p.StackName, 'ValidationError').d.made ?? []).map((m: any) => ({ LogicalResourceId: m.logical, ResourceType: m.type, PhysicalResourceId: m.name })) }),
   },
