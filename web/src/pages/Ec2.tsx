@@ -70,7 +70,7 @@ export default function Ec2({ state }: { state: State }) {
             ? <div className="charts"><Chart title={`CPU utilization: ${cpuOf(item, now)}%`} seed={0} now={now} value={t => cpuOf(item, t)} /><Chart title="Network in" seed={parseInt(item.id.slice(-3), 16)} now={now} /></div>
             : <p className="muted">No data while the instance is not running.</p>)}
           {tab === 'Security' && <><Facts items={[['Security groups', groups.map(g => `${g.name} (${g.id})`).join(', ')]]} />
-            <Table head={['Protocol', 'Port', 'Source']} empty="No inbound rules." rows={groups.flatMap(g => g.rules.map(r => ({ ...r, g: g.id }))).map(r => ({ key: r.g + r.port + r.source, cells: ['TCP', r.port, r.source] }))} /></>}
+            <Table head={['Protocol', 'Port', 'Source']} empty="No inbound rules." rows={groups.flatMap(g => g.rules.map(r => ({ ...r, g: g.id }))).map(r => ({ key: r.g + r.port + r.source, cells: [r.port ? 'TCP' : 'All traffic', r.port, r.source] }))} /></>}
           {tab === 'Networking' && <><Facts items={[['VPC', vpc && `${vpc.name} · ${vpc.cidr}`], ['Subnet', subnet && `${subnet.name} · ${subnet.cidr}`], ['Availability Zone', subnet?.az], ['Subnet type', subnet && (isPublic(state, subnet.id) ? 'Public' : 'Private')], ['Route table', subnet && tableOf(state, subnet.id)?.name], ['Elastic IP', state.eips.find(e => e.usedBy === item.id)?.address]]} />
             <h3>Network interfaces</h3><Table head={['Interface', 'Device', 'Private IPv4', 'Public IPv4', 'MAC']} empty="" rows={interfacesOf(state, item).map(e => ({ key: e.id, cells: [e.id, e.device, e.ip, e.publicIp ?? '–', e.mac] }))} /></>}
           {tab === 'Open address' && <>

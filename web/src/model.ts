@@ -15,7 +15,7 @@ export type Action = 'start' | 'stop' | 'reboot' | 'terminate'
 export interface Rule { port: number; source: string }
 export interface Vpc { id: string; name: string; cidr: string }
 export interface Subnet { id: string; vpcId: string; name: string; cidr: string; az: string; /** Gives new instances a public address. */ autoPublic?: boolean }
-export interface SecurityGroup { id: string; vpcId: string; name: string; rules: Rule[]; /** Outbound rules. Missing means the default rule, which allows everything. */ egress?: Rule[] }
+export interface SecurityGroup { id: string; vpcId: string; name: string; rules: Rule[]; isDefault?: boolean; /** Outbound rules. Missing means the default rule, which allows everything. */ egress?: Rule[] }
 export interface Instance {
   id: string; name: string; type: string; ami: string; subnetId: string; groupId: string
   state: InstanceState; privateIp: string; publicIp?: string
@@ -129,13 +129,17 @@ export const log = (s: State, text: string, now: number): State => ({ ...s, even
 export const mainTable = (vpcId: string): RouteTable => ({ id: newId('rtb'), vpcId, name: 'main', main: true, routes: [], subnetIds: [] })
 /** The default network ACL allows everything both ways. */
 export const defaultAcl = (vpcId: string): NetworkAcl => ({ id: newId('acl'), vpcId, name: 'default', isDefault: true, subnetIds: [], rules: [true, false].map(inbound => ({ number: 100, inbound, from: 0, to: 65535, cidr: '0.0.0.0/0', allow: true })) })
+/** Members of the default group reach each other on every port, and nothing else gets in. */
+export const defaultGroup = (vpcId: string): SecurityGroup => { const id = newId('sg'); return { id, vpcId, name: 'default', isDefault: true, rules: [{ port: ANY_PORT, source: id }] } }
+/** Default groups stay at the end of the list. */
+const withGroup = (list: SecurityGroup[], g: SecurityGroup) => [...list.filter(x => !x.isDefault), g, ...list.filter(x => x.isDefault)]
 /** A new VPC comes with a main route table and a default network ACL, but no way to the internet. */
 export function createVpc(s: State, name: string, cidr: string, now = Date.now()): State {
   const c = parseCidr(cidr)
   if (!name.trim()) throw new Error('Enter a name.')
   if (!c || c.size < 16 || c.size > 28) throw new Error('Use an aligned IPv4 range from /16 to /28, for example 10.0.0.0/16.')
   const vpc = { id: newId('vpc'), name: name.trim(), cidr }
-  return log({ ...s, vpcs: [...s.vpcs, vpc], routeTables: [...s.routeTables, mainTable(vpc.id)], acls: [...s.acls, defaultAcl(vpc.id)] }, 'CreateVpc ' + vpc.id, now)
+  return log({ ...s, vpcs: [...s.vpcs, vpc], routeTables: [...s.routeTables, mainTable(vpc.id)], acls: [...s.acls, defaultAcl(vpc.id)], groups: [...s.groups, defaultGroup(vpc.id)] }, 'CreateVpc ' + vpc.id, now)
 }
 
 export function createSubnet(s: State, vpcId: string, name: string, cidr: string, az: string, now = Date.now()): State {
@@ -155,13 +159,13 @@ export function createSecurityGroup(s: State, vpcId: string, name: string, now =
   need(name.trim() && name.length <= 255, 'Enter a group name.')
   need(!s.groups.some(g => g.vpcId === vpcId && g.name === name), 'This VPC already has a security group with that name.')
   const group: SecurityGroup = { id: newId('sg'), vpcId, name, rules: [] }
-  return log({ ...s, groups: [...s.groups, group] }, 'CreateSecurityGroup ' + group.id, now)
+  return log({ ...s, groups: withGroup(s.groups, group) }, 'CreateSecurityGroup ' + group.id, now)
 }
 /** The source is an IPv4 range or the ID of another security group in the same VPC. */
 export function addRule(s: State, groupId: string, port: number, source: string, now = Date.now()): State {
   const group = must(s.groups, g => g.id === groupId, 'Security group not found.')
-  wholeNumber(port, 1, 65535, 'The port')
-  need(parseCidr(source) || s.groups.some(g => g.id === source && g.vpcId === group.vpcId), 'The source must be an aligned IPv4 range or a security group in the same VPC.')
+  wholeNumber(port, 0, 65535, 'The port')
+  need(source === ANY_V6 || parseCidr(source) || s.groups.some(g => g.id === source && g.vpcId === group.vpcId), 'The source must be an aligned IPv4 range or a security group in the same VPC.')
   need(!group.rules.some(r => r.port === port && r.source === source), 'This rule already exists.')
   return log({ ...s, groups: s.groups.map(g => (g.id === groupId ? { ...g, rules: [...g.rules, { port, source }] } : g)) }, 'AuthorizeSecurityGroupIngress ' + groupId, now)
 }
@@ -171,20 +175,24 @@ export function removeRule(s: State, groupId: string, rule: Rule, now = Date.now
 export function deleteSecurityGroup(s: State, groupId: string, now = Date.now()): State {
   const used = s.instances.some(i => groupsOf(i).includes(groupId) && i.state !== 'terminated') || s.enis.some(e => e.groupId === groupId) || s.loadBalancers.some(l => l.groupId === groupId) || s.databases.some(d => d.groupId === groupId)
     || s.templates.some(t => t.groupId === groupId) || s.endpoints.some(e => e.groupId === groupId) || s.fileSystems.some(f => f.targets.some(t => t.groupId === groupId)) || s.groups.some(g => g.id !== groupId && g.rules.some(r => r.source === groupId))
+  need(!s.groups.find(g => g.id === groupId)?.isDefault, 'CannotDelete: the default security group is deleted together with its VPC.')
   need(!used, 'DependencyViolation: another resource still uses this security group.')
   return log({ ...s, groups: s.groups.filter(g => g.id !== groupId) }, 'DeleteSecurityGroup ' + groupId, now)
 }
 /** True when the group lets traffic in on this port from an address range or from a member of another group. */
-export function allows(s: State, groupId: string | string[], port: number, from: { cidr?: string; groupId?: string | string[] }): boolean {
+export function allows(s: State, groupId: string | string[], port: number, from: { cidr?: string; groupId?: string | string[]; v6?: boolean }): boolean {
   return s.groups.some(g => [groupId].flat().includes(g.id) && g.rules.some(r => matchesRule(r, port, from)))
 }
-function matchesRule(r: Rule, port: number, end: { cidr?: string; groupId?: string | string[] }) {
+function matchesRule(r: Rule, port: number, end: { cidr?: string; groupId?: string | string[]; v6?: boolean }) {
   if (r.port !== port && r.port !== ANY_PORT) return false
+  if (end.v6) return r.source === ANY_V6
   const inner = end.cidr ? parseCidr(end.cidr) : null, outer = parseCidr(r.source)
   return outer ? !!inner && outer.start <= inner.start && outer.end >= inner.end : [end.groupId ?? []].flat().includes(r.source)
 }
 /** Port 0 in an outbound rule means every port. */
 export const ANY_PORT = 0
+/** Everything on the internet over IPv6. */
+export const ANY_V6 = '::/0'
 export const groupsOf = (i: Instance) => [i.groupId, ...(i.moreGroups ?? [])]
 /** True when an outbound rule lets traffic leave. A new group allows everything out. */
 export const allowsOut = (s: State, i: Instance, port: number, to: { cidr?: string; groupId?: string[] }) => s.groups.some(g => groupsOf(i).includes(g.id) && (!g.egress || g.egress.some(r => matchesRule(r, port, to))))
@@ -234,7 +242,7 @@ export function launch(state: State, input: LaunchInput, now = Date.now()): Stat
   const groupId = input.groupId || newId('sg')
   let wizard = 1
   while (s.groups.some(g => g.vpcId === subnet.vpcId && g.name === 'launch-wizard-' + wizard)) wizard++
-  const groups = input.groupId ? s.groups : [...s.groups, { id: groupId, vpcId: subnet.vpcId, name: 'launch-wizard-' + wizard, rules }]
+  const groups = input.groupId ? s.groups : withGroup(s.groups, { id: groupId, vpcId: subnet.vpcId, name: 'launch-wizard-' + wizard, rules })
   const made: Instance[] = free.map((privateIp, n) => ({
     id: newId('i'), name: input.name.trim() + (input.count > 1 ? '-' + (n + 1) : ''), type: input.type, ami: input.ami,
     subnetId, groupId, state: 'pending', privateIp, since: now, protect: !!input.protect,

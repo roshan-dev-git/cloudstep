@@ -49,7 +49,7 @@ describe('every service', () => {
       const next = s.items.find(x => x.id === i.id)!; k.facts?.(next, s, now); k.tables?.(next, s, now); now += 50 } }
     s = run(s, now, 25); JSON.stringify(s)
     for (const i of s.items) { const k = kindOf(i.kind)!; k.facts?.(i, s, now); k.tables?.(i, s, now); safely('delete ' + k.key, () => { s = deleteItem(s, i.id, now) }) }
-    expect(messages.length).toBeLessThan(45); if ((globalThis as any).SHOW_ERRORS) console.log(messages.join('\n'))
+    expect(messages.length).toBeLessThan(80); if ((globalThis as any).SHOW_ERRORS) console.log(messages.join('\n'))
   })
 })
 

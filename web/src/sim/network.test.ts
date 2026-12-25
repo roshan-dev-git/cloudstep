@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { act, addRule, createSecurityGroup, createSubnet, createVpc, empty, launch, type State } from '../model'
+import { act, addRule, createSecurityGroup, createSubnet, createVpc, deleteSecurityGroup, empty, launch, type State } from '../model'
 import * as lb from './balancing'
 import * as net from './network'
 import { tickAll } from './tick'
@@ -132,5 +132,56 @@ describe('VPC networking', () => {
     expect([net.isPublic(s, s.subnets[0].id), s.subnets[0].autoPublic, s.acls.length]).toEqual([true, true, 1])
     expect(net.upgrade(s)).toBe(s)
     expect(net.isPublic(old, 'missing')).toBe(false)
+  })
+})
+
+describe('gateways from other pages', () => {
+  const item = (kind: string, d: object, id = kind + '-1') => ({ id, kind, name: kind, created: 0, state: 'active', logs: [], d }) as any
+  const two = () => {
+    let s = wait(net.createNetwork(empty(), { name: 'a', cidr: '10.0.0.0/16', zones: 1, publicSubnets: true, privateSubnets: true, nat: 'one', s3: false }, 0), 0, 9000)
+    s = net.createNetwork(s, { name: 'b', cidr: '10.1.0.0/16', zones: 1, publicSubnets: false, privateSubnets: true, nat: 'none', s3: false }, 0)
+    s = createSecurityGroup(createSecurityGroup(s, s.vpcs[0].id, 'x', 0), s.vpcs[1].id, 'y', 0)
+    s = { ...s, groups: s.groups.map(g => (g.isDefault ? g : { ...g, rules: [{ port: 80, source: '10.0.0.0/8' }, { port: 80, source: '192.168.0.0/24' }] })) }
+    const go = (t: State, name: string, subnet: number, g: number) => launch(t, { name, type: 't3.micro', ami: 'Amazon Linux 2023', subnetId: t.subnets[subnet].id, allowSsh: false, allowHttp: false, count: 1, groupId: t.groups[g].id, web: true }, 0)
+    return wait(go(go(s, 'one', 1, 0), 'two', 2, 1), 0, 12000)
+  }
+  it('routes between VPCs and to a shared NAT through a transit gateway', () => {
+    let s = two(); const [a, b] = s.vpcs.map(v => v.id), ta = net.tableOf(s, s.subnets[1].id)!.id, tb = net.tableOf(s, s.subnets[2].id)!.id
+    expect(() => net.addRoute(s, tb, '10.0.0.0/16', 'tgw-1')).toThrow(/target/)
+    s = { ...s, items: [item('tgw', { links: `${a},${b}`, isolated: '' })] }
+    expect(trace(s, 'one', 'two').ok).toBe(false)
+    s = net.addRoute(net.addRoute(s, ta, '10.1.0.0/16', 'tgw-1', 0), tb, '10.0.0.0/16', 'tgw-1', 0)
+    expect(trace(s, 'one', 'two').summary).toBe('Connected')
+    s = net.addRoute(s, tb, '0.0.0.0/0', 'tgw-1', 0)
+    expect(trace(s, 'two', 'internet', 443).steps.at(-1)!.text).toMatch(/egress VPC/)
+    s = { ...s, items: [{ ...s.items[0], d: { ...s.items[0].d, egress: a } }] }
+    expect(trace(s, 'two', 'internet', 443).ok).toBe(true)
+    expect(trace({ ...s, items: [{ ...s.items[0], d: { ...s.items[0].d, isolated: b } }] }, 'one', 'two').ok).toBe(false)
+  })
+  it('reaches a VPC from the office only with a route back', () => {
+    let s = two(); const vpn = (d: object) => item('vpn', { vpc: s.vpcs[1].id, cidr: '192.168.0.0/24', propagate: false, tunnels: ['UP', 'UP'], ...d })
+    s = { ...s, items: [vpn({})] }
+    expect(trace(s, 'office:192.168.0.0/24', 'two').steps.at(-1)!.text).toMatch(/propagation/)
+    s = { ...s, items: [vpn({ propagate: true })] }
+    expect(trace(s, 'office:192.168.0.0/24', 'two').summary).toBe('Connected')
+    expect(trace({ ...s, items: [vpn({ propagate: true, tunnels: ['DOWN', 'DOWN'] })] }, 'office:192.168.0.0/24', 'two').ok).toBe(false)
+  })
+  it('gives IPv6 addresses and blocks inbound traffic at an egress-only gateway', () => {
+    let s = two(); const i = s.instances[0], vpc = s.vpcs[0].id, table = net.tableOf(s, i.subnetId)!.id
+    expect(net.ipv6Of(s, i)).toBe('')
+    s = { ...s, items: [item('ipv6', { vpc, block: '2406:da1a:1:100::/56' })] }
+    s = net.addRoute(s, table, '::/0', net.eigwOf(vpc), 0)
+    expect(net.ipv6Of(s, i)).toMatch(/^2406:da1a:1:100::/)
+    expect(net.traceIpv6(s, i.id, false, 443).ok).toBe(true)
+    expect(net.traceIpv6(s, i.id, true, 80).steps.at(-1)!.text).toMatch(/nothing in/)
+  })
+  it('protects the default security group and applies endpoint policies', () => {
+    let s = two(); const group = s.groups.find(g => g.isDefault)!
+    expect(() => deleteSecurityGroup(s, group.id)).toThrow(/default/)
+    const i = s.instances[1], table = net.tableOf(s, i.subnetId)!.id
+    s = net.createEndpoint(s, { vpcId: s.vpcs[1].id, service: 's3', tableIds: [table], subnetIds: [], groupId: '' }, 0)
+    expect(net.endpointBlocks(s, i.id, 's3', 's3:PutObject', 'arn:aws:s3:::x/y')).toBe('')
+    s = net.setEndpointPolicy(s, s.endpoints[0].id, '{"Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"*"}]}', 0)
+    expect(net.endpointBlocks(s, i.id, 's3', 's3:PutObject', 'arn:aws:s3:::x/y')).toMatch(/does not allow/)
   })
 })

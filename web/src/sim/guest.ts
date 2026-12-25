@@ -3,7 +3,7 @@
 import { INSTANCE_TYPES, act, groupsOf, must, need, type Instance, type State } from '../model'
 import { sendRequests } from './balancing'
 import { interfacesOf, zoneOfInstance } from './compute'
-import { TEST_IP, tracePath } from './network'
+import { GATEWAY_SERVICES, INTERFACE_SERVICES, TEST_IP, endpointBlocks, tracePath } from './network'
 import { evaluatePolicies } from './iam'
 import { execute, newTerm, readFile, writeFile, pathOf, type Host, type Term } from './shell'
 
@@ -177,7 +177,8 @@ function terminal(real: Host, id: string, root: boolean, leave: () => boolean, h
       case 'ssh': { hop(sshTarget(s, a, id)); return `Connected to ${a.find(x => x.includes('@'))}. Type exit to come back.` }
       case 'tee': { const p = pathOf(term, a.filter(x => x !== '-a')[0] ?? ''); term.guard!(p); writeFile(host, p, input, a.includes('-a')); return input }
       case 'aws': if (!i.role && !term.keyId && a[0] !== 'configure') no('Unable to locate credentials. Do not run aws configure with personal keys on an instance. Attach an IAM role to it instead.')
-        if (a[0] !== 'configure') { const out = online(); if (!out.ok && !tracePath(s, id, a[0]?.startsWith('s3') ? 's3' : 'internet', 443).ok) no(`Connect timeout on endpoint URL. ${[...out.steps].reverse().find(x => !x.ok)?.text}`) }
+        if (a[0] !== 'configure') { const out = online(); const word = a[0] ?? '', service = word.startsWith('s3') ? 's3' : ({ cloudwatch: 'monitoring', stepfunctions: 'states' } as Record<string, string>)[word] ?? word, known = [...GATEWAY_SERVICES, ...INTERFACE_SERVICES].includes(service), private_ = known && tracePath(s, id, service, 443); if (!out.ok && !(private_ && private_.ok)) no(`Connect timeout on endpoint URL. ${[...out.steps].reverse().find(x => !x.ok)?.text}`)
+          if (service === 's3' && a[1] !== 'mb') { const at = a.findIndex(x => x.startsWith('s3://')), way = a[1] === 'ls' ? 's3:ListBucket' : a[1] === 'rm' || a[1] === 'delete-object' ? 's3:DeleteObject' : /^(cp|sync|mv|presign)$/.test(a[1] ?? '') ? (at === 2 ? 's3:GetObject' : 's3:PutObject') : a[1] === 'put-object' ? 's3:PutObject' : 's3:GetObject', stop = endpointBlocks(s, id, 's3', way, 'arn:aws:s3:::' + (at > 0 ? a[at].slice(5) : '*')); if (stop) no(`An error occurred: ${stop}`) } }
     }
     return undefined
   }

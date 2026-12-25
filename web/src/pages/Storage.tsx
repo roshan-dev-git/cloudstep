@@ -117,11 +117,11 @@ export function SecurityGroups({ state }: { state: State }) {
         <Table head={['Name', 'Group ID', 'VPC', 'Inbound rules']} empty="No security groups." rows={state.groups.map(x => ({ key: x.id, selected: x.id === selected, onClick: () => setSelected(x.id), cells: [x.name, <button className="link">{x.id}</button>, state.vpcs.find(v => v.id === x.vpcId)?.name, String(x.rules.length)] }))} />
       </Panel>
       {g && <Panel title={`Inbound rules: ${g.name}`}>
-        <Table head={['Protocol', 'Port', 'Source', 'Actions']} empty="No inbound rules, so nothing can connect." rows={g.rules.map(r => ({ key: r.port + r.source, cells: ['TCP', r.port, r.source + (label(r.source) ? ` (${label(r.source)})` : ''), <button onClick={() => perform('Rule removed.', s => removeRule(s, g.id, r), 'ec2:RevokeSecurityGroupIngress')}>Remove</button>] }))} />
+        <Table head={['Protocol', 'Port', 'Source', 'Actions']} empty="No inbound rules, so nothing can connect." rows={g.rules.map(r => ({ key: r.port + r.source, cells: [r.port ? 'TCP' : 'All traffic', r.port || 'All', r.source + (label(r.source) ? ` (${label(r.source)})` : ''), <button onClick={() => perform('Rule removed.', s => removeRule(s, g.id, r), 'ec2:RevokeSecurityGroupIngress')}>Remove</button>] }))} />
         <Form submit="Add rule" onSubmit={d => run(s => addRule(s, g.id, text(d, 'type') ? num(d, 'type') : num(d, 'port'), text(d, 'group') || text(d, 'from') || text(d, 'cidr')), 'ec2:AuthorizeSecurityGroupIngress')}>
           <Field label="Type" hint="The usual port for each protocol."><Options name="type" none="Custom TCP, use the port below" items={PORTS} /></Field>
-          <Field label="TCP port"><input name="port" type="number" defaultValue="80" /></Field>
-          <Field label="Source"><Options name="from" none="Custom, use the range below" items={[['0.0.0.0/0', 'Anywhere IPv4'], ['203.0.113.10/32', 'My IP (203.0.113.10)']]} /></Field>
+          <Field label="TCP port" hint="0 means all ports."><input name="port" type="number" defaultValue="80" /></Field>
+          <Field label="Source"><Options name="from" none="Custom, use the range below" items={[['0.0.0.0/0', 'Anywhere IPv4'], ['203.0.113.10/32', 'My IP (203.0.113.10)'], ['::/0', 'Anywhere IPv6'], ['192.168.0.0/24', 'Office network (192.168.0.0/24)']]} /></Field>
           <Field label="Source range"><input name="cidr" defaultValue="0.0.0.0/0" /></Field>
           <Field label="Or allow members of a security group"><Options name="group" none="Use the range above" items={state.groups.filter(x => x.vpcId === g.vpcId).map(x => [x.id, `${x.name} · ${x.id}`])} /></Field>
         </Form>
@@ -132,8 +132,8 @@ export function SecurityGroups({ state }: { state: State }) {
           <Field label="Outbound port" hint="0 means all ports."><input name="port" type="number" defaultValue="443" /></Field><Field label="Destination range"><input name="cidr" defaultValue="0.0.0.0/0" /></Field>
         </Form>
       </Panel>}
-      <Drawer title="Create security group" open={!state.groups.length}>
-        <Form submit="Create security group" onSubmit={d => { const http = all(d, 'open'); return run(s => { let n = createSecurityGroup(s, text(d, 'vpc'), text(d, 'name')); const id = n.groups[n.groups.length - 1].id; for (const p of http) n = addRule(n, id, Number(p), '0.0.0.0/0'); return n }, 'ec2:CreateSecurityGroup') }}>
+      <Drawer title="Create security group" open={!state.groups.some(x => !x.isDefault)}>
+        <Form submit="Create security group" onSubmit={d => { const http = all(d, 'open'); return run(s => { let n = createSecurityGroup(s, text(d, 'vpc'), text(d, 'name')); const id = n.groups.find(x => !s.groups.includes(x))!.id; for (const p of http) n = addRule(n, id, Number(p), '0.0.0.0/0'); return n }, 'ec2:CreateSecurityGroup') }}>
           <Field label="Name"><input name="name" defaultValue="web-sg" /></Field>
           <Field label="VPC"><Options name="vpc" items={state.vpcs.map(v => [v.id, `${v.name} · ${v.cidr}`])} /></Field>
           <Check name="open" value="80" label="Allow HTTP (80) from anywhere" /><Check name="open" value="443" label="Allow HTTPS (443) from anywhere" />

@@ -9,7 +9,7 @@ const vpcs = (s: State) => s.vpcs.map((v): Pair => [v.id, `${v.name} · ${v.cidr
 const vpcName = (s: State, id: string) => s.vpcs.find(v => v.id === id)?.name ?? '–'
 const subnets = (s: State, vpcId?: string) => s.subnets.filter(n => !vpcId || n.vpcId === vpcId).map((n): Pair => [n.id, `${n.name} · ${n.az} · ${n.cidr}`])
 const subnetName = (s: State, id: string) => s.subnets.find(n => n.id === id)?.name ?? id
-const targetName = (s: State, id: string) => [...s.igws, ...s.nats, ...s.peerings].find(x => x.id === id)?.name
+const targetName = (s: State, id: string) => id.startsWith('eigw-') ? 'Egress-only internet gateway' : [...s.igws, ...s.nats, ...s.peerings, ...s.items, ...s.instances].find(x => x.id === id)?.name
 const sure = (question: string, go: () => void) => () => { if (confirm(question)) go() }
 /** A button cell that selects its row. */
 const Pick = ({ id, onPick }: { id: string; onPick: (id: string) => void }) => <button className="link" onClick={() => onPick(id)}>{id}</button>
@@ -55,7 +55,7 @@ function Vpcs({ state }: { state: State }) {
         </Form>
         <Note>A VPC made this way has a main route table and a default network ACL, but no subnets and no route to the internet.</Note>
       </Drawer>
-      <Note><a href="#/transit-gateway">Transit Gateway</a>, <a href="#/vpn">VPN</a>, <a href="#/directconnect">Direct Connect</a> and <a href="#/vpc-more/ipv6">IPv6</a> have their own pages. They do not change the route tables here. The default security group is not built.</Note>
+      <Note><a href="#/transit-gateway">Transit Gateway</a>, <a href="#/vpn">VPN</a>, <a href="#/directconnect">Direct Connect</a> and <a href="#/vpc-more/ipv6">IPv6</a> are created on their own pages. Then choose them as targets in the route tables here. Every VPC gets a default security group, which lets its members reach each other.</Note>
     </>
   )
 }
@@ -91,7 +91,7 @@ function Subnets({ state }: { state: State }) {
 function RouteTables({ state }: { state: State }) {
   const [id, setId] = useState(''), table = state.routeTables.find(t => t.id === id), vpc = state.vpcs.find(v => v.id === table?.vpcId)
   const inside = (subnetId: string) => state.subnets.find(n => n.id === subnetId)?.vpcId === vpc?.id
-  const targets: Pair[] = [...state.igws.filter(g => g.vpcId === vpc?.id), ...state.nats.filter(n => inside(n.subnetId)), ...state.peerings.filter(p => p.state === 'active' && [p.from, p.to].includes(vpc?.id ?? ''))].map(x => [x.id, `${x.name} · ${x.id}`])
+  const targets: Pair[] = [...state.igws.filter(g => g.vpcId === vpc?.id), ...state.nats.filter(n => inside(n.subnetId)), ...state.peerings.filter(p => p.state === 'active' && [p.from, p.to].includes(vpc?.id ?? '')), ...net.gatewayItems(state, vpc?.id ?? ''), ...(net.ipv6Block(state, vpc?.id ?? '') ? [{ id: net.eigwOf(vpc!.id), name: 'Egress-only internet gateway' }] : [])].map(x => [x.id, `${x.name} · ${x.id}`])
   const using = state.subnets.filter(n => n.vpcId === vpc?.id && net.tableOf(state, n.id)?.id === id)
   return (
     <>
@@ -102,9 +102,11 @@ function RouteTables({ state }: { state: State }) {
       {table && vpc && <Panel title={`Route table: ${table.name}`} actions={!table.main && <button onClick={sure(`Delete ${table.name}?`, () => perform('Route table deleted.', s => net.deleteRouteTable(s, id), 'ec2:DeleteRouteTable'))}>Delete route table</button>}>
         <Table head={['Destination', 'Target', 'Status', 'Actions']} empty="" rows={[{ key: 'local', cells: [vpc.cidr, 'local', <Status value="active" />, '–'] },
           ...table.routes.map(r => ({ key: r.dest, cells: [r.dest, targetName(state, r.target) ? `${targetName(state, r.target)} (${r.target})` : r.target, net.routeWorks(state, table, r) ? <Status value="active" /> : <b className="bad">Blackhole</b>, <button onClick={() => perform('Route deleted.', s => net.removeRoute(s, id, r.dest), 'ec2:DeleteRoute')}>Remove</button>] })),
+          ...net.propagated(state, vpc.id).map(r => ({ key: 'p' + r.target, cells: [r.dest, `${targetName(state, r.target)} (${r.target})`, <Status value="active" />, 'Propagated'] })),
+          ...(net.ipv6Block(state, vpc.id) ? [{ key: 'v6', cells: [net.ipv6Block(state, vpc.id), 'local', <Status value="active" />, '–'] }] : []),
           ...state.endpoints.filter(e => e.tableIds.includes(id)).map(e => ({ key: e.id, cells: [`Prefix list for ${e.service}`, e.id, <Status value="active" />, '–'] }))]} />
         <Form key={id} submit="Add route" onSubmit={d => run(s => net.addRoute(s, id, text(d, 'dest'), text(d, 'target')), 'ec2:CreateRoute')}>
-          <Field label="Destination"><input name="dest" defaultValue="0.0.0.0/0" /></Field>
+          <Field label="Destination" hint="Use ::/0 for IPv6. The most specific route wins."><input name="dest" defaultValue="0.0.0.0/0" /></Field>
           <Field label="Target"><Options name="target" items={targets} /></Field>
         </Form>
         <h3>Subnets that use this table</h3>
@@ -239,7 +241,7 @@ function Peerings({ state }: { state: State }) {
 }
 
 function Endpoints({ state }: { state: State }) {
-  const [vpcId, setVpc] = useState(''), [service, setService] = useState('s3'), vpc = state.vpcs.find(v => v.id === vpcId) ?? state.vpcs[0], gateway = net.GATEWAY_SERVICES.includes(service)
+  const [vpcId, setVpc] = useState(''), [choice, setService] = useState('s3'), service = choice.replace('*', ''), vpc = state.vpcs.find(v => v.id === vpcId) ?? state.vpcs[0], gateway = net.GATEWAY_SERVICES.includes(choice)
   return (
     <>
       <h1>Endpoints</h1>
@@ -248,22 +250,29 @@ function Endpoints({ state }: { state: State }) {
           <button onClick={sure(`Delete the ${e.service} endpoint?`, () => perform('Endpoint deleted.', s => net.deleteEndpoint(s, e.id), 'ec2:DeleteVpcEndpoints'))}>Delete</button>] }))} />
       </Panel>
       <Panel title="Create endpoint">
-        <Form key={vpc?.id + service} submit="Create endpoint" onSubmit={d => run(s => net.createEndpoint(s, { vpcId: vpc?.id ?? '', service, tableIds: all(d, 'table'), subnetIds: all(d, 'subnet'), groupId: text(d, 'group') }), 'ec2:CreateVpcEndpoint')}>
+        <Form key={vpc?.id + choice} submit="Create endpoint" onSubmit={d => run(s => net.createEndpoint(s, { vpcId: vpc?.id ?? '', service, tableIds: all(d, 'table'), subnetIds: all(d, 'subnet'), groupId: text(d, 'group'), kind: gateway ? 'gateway' : 'interface' }), 'ec2:CreateVpcEndpoint')}>
           <Field label="VPC"><select value={vpc?.id ?? ''} onChange={e => setVpc(e.target.value)}>{vpcs(state).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></Field>
-          <Field label="Service"><select value={service} onChange={e => setService(e.target.value)}>{net.GATEWAY_SERVICES.map(x => <option key={x} value={x}>{x} · gateway, free</option>)}{net.INTERFACE_SERVICES.map(x => <option key={x} value={x}>{x} · interface, charged by the hour</option>)}</select></Field>
+          <Field label="Service"><select value={choice} onChange={e => setService(e.target.value)}>{net.GATEWAY_SERVICES.map(x => <option key={x} value={x}>{x} · gateway, free</option>)}{net.GATEWAY_SERVICES.map(x => <option key={'*' + x} value={'*' + x}>{x} · interface, also works from your office</option>)}{net.INTERFACE_SERVICES.map(x => <option key={x} value={x}>{x} · interface, charged by the hour</option>)}</select></Field>
           {gateway ? <fieldset><legend>Route tables</legend>{state.routeTables.filter(t => t.vpcId === vpc?.id).map(t => <Check key={t.id} name="table" value={t.id} label={t.name} />)}</fieldset>
             : <><fieldset><legend>Subnets, one per zone</legend>{subnets(state, vpc?.id).map(([id, label]) => <Check key={id} name="subnet" value={id} label={label} />)}</fieldset>
               <Field label="Security group" hint="It must allow port 443 from your instances."><Options name="group" items={state.groups.filter(g => g.vpcId === vpc?.id).map(g => [g.id, g.name])} /></Field></>}
         </Form>
-        <Note>S3 also offers interface endpoints in AWS. Here S3 uses the gateway type only. Endpoint policies are not built.</Note>
+        <Note>A gateway endpoint is free and works through routes inside one VPC. An interface endpoint has a private address, costs money by the hour, and can be reached from your office over VPN or Direct Connect.</Note>
       </Panel>
+      {state.endpoints.length > 0 && <Panel title="Endpoint policy">
+        <Form keep submit="Save policy" onSubmit={d => run(s => net.setEndpointPolicy(s, text(d, 'endpoint'), text(d, 'policy')), 'ec2:ModifyVpcEndpoint')}>
+          <Field label="Endpoint"><Options name="endpoint" items={state.endpoints.map(e => [e.id, `${e.service} · ${e.id}${e.policy ? ' · custom policy' : ''}`])} /></Field>
+          <Field label="Policy (JSON)" hint="Empty means full access. It limits what can pass this endpoint and does not replace IAM or bucket policies."><textarea name="policy" className="code" rows={9} spellCheck={false} defaultValue={JSON.stringify({ Version: '2012-10-17', Statement: [{ Effect: 'Allow', Principal: '*', Action: 's3:GetObject', Resource: 'arn:aws:s3:::my-company-*/*' }] }, null, 2)} /></Field>
+        </Form>
+        <Note>The policy applies to <code>aws s3</code> commands on instances that use the endpoint.</Note>
+      </Panel>}
     </>
   )
 }
 
 function Reachability({ state }: { state: State }) {
   const [path, setPath] = useState<net.Path | null>(null)
-  const instances = state.instances.filter(i => i.state !== 'terminated').map((i): Pair => [i.id, `${i.name} · ${i.id}`])
+  const instances = state.instances.filter(i => i.state !== 'terminated').map((i): Pair => [i.id, `${i.name} · ${i.id}`]), offices = net.offices(state).map((x): Pair => ['office:' + x, `Office network ${x}`])
   return (
     <>
       <h1>Reachability and flow logs</h1>
@@ -274,8 +283,8 @@ function Reachability({ state }: { state: State }) {
           setPath(result)
           return error
         }}>
-          <Field label="From"><Options name="from" items={[['internet', `Internet (${net.TEST_IP})`], ...instances]} /></Field>
-          <Field label="To"><Options name="to" items={[...instances, ['internet', 'A website on the internet'], ...[...net.GATEWAY_SERVICES, ...net.INTERFACE_SERVICES].map((x): Pair => [x, x + ' (AWS service)'])]} /></Field>
+          <Field label="From"><Options name="from" items={[['internet', `Internet (${net.TEST_IP})`], ...instances, ...offices]} /></Field>
+          <Field label="To"><Options name="to" items={[...instances, ['internet', 'A website on the internet'], ...offices, ...[...net.GATEWAY_SERVICES, ...net.INTERFACE_SERVICES].map((x): Pair => [x, x + ' (AWS service)'])]} /></Field>
           <Field label="Port" hint="AWS services use 443."><input name="port" type="number" defaultValue="80" /></Field>
         </Form>
         {path && <div className="path" role="status"><Facts items={[['Result', <b className={path.ok ? 'good' : 'bad'}>{path.summary}</b>]]} />
