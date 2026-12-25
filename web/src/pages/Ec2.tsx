@@ -1,12 +1,12 @@
-import { useEffect, useState } from 'react'
-import { CHECKS_MS, act, canDo, type Action, type Instance, type State } from '../model'
-import { run } from '../store'
-import { Facts, Panel, Table, go } from '../ui'
+import { useState } from 'react'
+import { CHECKS_MS, INSTANCE_STORE, act, canDo, type Action, type Instance, type State } from '../model'
+import { setWebServer } from '../sim/balancing'
+import { perform as change, useNow } from '../store'
+import { Facts, Panel, Status, Table, Tabs, go } from '../ui'
 
-const TABS = ['Details', 'Status', 'Monitoring', 'Security', 'Networking'] as const
+const TABS = ['Details', 'Status', 'Monitoring', 'Security', 'Networking', 'Storage'] as const
 const ACTIONS: [Action, string][] = [['start', 'Start instance'], ['stop', 'Stop instance'], ['reboot', 'Reboot instance'], ['terminate', 'Terminate instance']]
 
-const Badge = ({ i }: { i: Instance }) => <span className={'st ' + (i.state === 'running' ? 'ok' : i.state === 'stopped' || i.state === 'terminated' ? 'off' : 'wait')}>● {i.state}</span>
 const checks = (i: Instance, now: number) => (i.state !== 'running' ? '–' : now - i.since < CHECKS_MS ? 'Initializing' : '3/3 passed')
 
 function Chart({ title, seed, now }: { title: string; seed: number; now: number }) {
@@ -22,9 +22,7 @@ export default function Ec2({ state }: { state: State }) {
   const [selected, setSelected] = useState('')
   const [tab, setTab] = useState<(typeof TABS)[number]>('Details')
   const [query, setQuery] = useState('')
-  const [notice, setNotice] = useState<{ text: string; bad: boolean }>()
-  const [now, setNow] = useState(Date.now)
-  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(t) }, [])
+  const now = useNow()
 
   const item = state.instances.find(i => i.id === selected)
   const list = state.instances.filter(i => [i.name, i.id, i.state, i.type].join(' ').toLowerCase().includes(query.toLowerCase()))
@@ -35,14 +33,13 @@ export default function Ec2({ state }: { state: State }) {
   function perform(action: Action) {
     if (!item) return
     if (action === 'terminate' && !confirm(`Terminate ${item.id}? This cannot be undone.`)) return
-    const error = run(s => act(s, item.id, action))
-    setNotice({ text: error || `Request to ${action} ${item.id} accepted.`, bad: !!error })
+    const store = INSTANCE_STORE[item.type] && (action === 'stop' || action === 'terminate') ? ' Its instance store data is lost.' : ''
+    change(`Request to ${action} ${item.id} accepted.${store}`, s => act(s, item.id, action), `ec2:${action[0].toUpperCase()}${action.slice(1)}Instances`)
   }
 
   return (
     <>
       <h1>EC2 · Instances</h1>
-      {notice && <p className={notice.bad ? 'error' : 'success'} role="status">{notice.text}</p>}
       <Panel title={`Instances (${list.length})`} actions={<>
         <select aria-label="Instance state" value="" disabled={!item} onChange={e => perform(e.target.value as Action)}>
           <option value="">Instance state</option>
@@ -52,13 +49,15 @@ export default function Ec2({ state }: { state: State }) {
       </>}>
         <input className="search" placeholder="Find instance by attribute" value={query} onChange={e => setQuery(e.target.value)} />
         <Table head={['Name', 'Instance ID', 'State', 'Type', 'Status check', 'Public IPv4']} empty="No instances. Choose Launch instances."
-          rows={list.map(i => ({ key: i.id, selected: i.id === selected, onClick: () => setSelected(i.id), cells: [i.name, <button className="link" onClick={() => setSelected(i.id)}>{i.id}</button>, <Badge i={i} />, i.type, checks(i, now), i.publicIp ?? '–'] }))} />
+          rows={list.map(i => ({ key: i.id, selected: i.id === selected, onClick: () => setSelected(i.id), cells: [i.name, <button className="link" onClick={() => setSelected(i.id)}>{i.id}</button>, <Status value={i.state} />, i.type, checks(i, now), i.publicIp ?? '–'] }))} />
       </Panel>
       {item && (
         <Panel title={`Instance: ${item.name}`}>
-          <div className="tabs" role="tablist">{TABS.map(t => <button key={t} role="tab" aria-selected={t === tab} onClick={() => setTab(t)}>{t}</button>)}</div>
-          {tab === 'Details' && <Facts items={[['Instance ID', item.id], ['State', item.state], ['Type', item.type], ['AMI', item.ami], ['Private IPv4', item.privateIp], ['Public IPv4', item.publicIp]]} />}
-          {tab === 'Status' && <Facts items={[['Status checks', checks(item, now)]]} />}
+          <Tabs tabs={TABS} value={tab} onChange={setTab} />
+          {tab === 'Details' && <Facts items={[['Instance ID', item.id], ['State', item.state], ['Type', item.type], ['AMI', state.images.find(m => m.id === item.ami)?.name ?? item.ami], ['Key pair', item.key], ['Auto Scaling group', state.asgs.find(a => a.id === item.asg)?.name], ['Private IPv4', item.privateIp], ['Public IPv4', item.publicIp]]} />}
+          {tab === 'Status' && <><Facts items={[['Status checks', checks(item, now)], ['Web server on port 80', item.web ? 'Running' : 'Not running']]} /><p><button onClick={() => change('Web server updated.', s => setWebServer(s, item.id, !item.web))}>{item.web ? 'Stop' : 'Start'} web server</button></p></>}
+          {tab === 'Storage' && <><Table head={['Volume', 'Device', 'Size', 'Delete on termination']} empty="No volumes attached." rows={state.volumes.flatMap(v => v.attachments.filter(a => a.instanceId === item.id).map(a => ({ key: v.id, cells: [v.id, a.device, v.size + ' GiB ' + v.type, a.deleteOnTermination ? 'Yes' : 'No'] })))} />
+            {INSTANCE_STORE[item.type] && <p className="note">This type also has a {INSTANCE_STORE[item.type]} GB instance store. It is fast, but its data is lost when the instance stops or terminates.</p>}</>}
           {tab === 'Monitoring' && (item.state === 'running'
             ? <div className="charts"><Chart title="CPU utilization" seed={parseInt(item.id.slice(-2), 16)} now={now} /><Chart title="Network in" seed={parseInt(item.id.slice(-3), 16)} now={now} /></div>
             : <p className="muted">No data while the instance is not running.</p>)}

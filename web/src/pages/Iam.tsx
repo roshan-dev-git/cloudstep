@@ -1,100 +1,133 @@
 import { useState } from 'react'
-import { createGroup, createPolicy, createRole, createUser, deleteGroup, deleteRole, deleteUser, evaluate, policies, updateUser, type State } from '../model'
-import { run } from '../store'
-import { Facts, Field, Form, Panel, Table } from '../ui'
+import { ACCOUNT, THIS_ACCOUNT, TRUST, createAccessKey, createGroup, createPolicyJson, createRole, createUser, credentialReport, deleteAccessKey, deleteGroup, deletePolicy, deleteRole, deleteUser, evaluate, passwordProblems, policies, policyDocument, resetPassword, roleArn, setKeyActive, setPasswordPolicy, updateUser, userArn, type Decision } from '../sim/iam'
+import { type State } from '../model'
+import { perform, run, useNow } from '../store'
+import { Check, Drawer, Facts, Field, Form, Note, Options, Panel, Status, Table, all, download, num, text } from '../ui'
 
-const TABS = ['Users', 'User groups', 'Roles', 'Policies', 'Policy simulator'] as const
-
-function Checks({ name, options }: { name: string; options: string[] }) {
-  return <>{options.map(o => <label className="check" key={o}><input type="checkbox" name={name} value={o} /> {o}</label>)}</>
+export default function Iam({ state, page }: { state: State; page: string }) {
+  const Page = { groups: Groups, roles: Roles, policies: Policies, simulator: Simulator, account: Account, report: Report }[page] ?? Users
+  return <Page state={state} />
 }
+const names = (s: State) => policies(s).map(p => p.name)
+const Checks = ({ options }: { options: string[] }) => <fieldset><legend>Permissions policies</legend>{options.map(o => <Check key={o} name="policy" value={o} label={o} />)}</fieldset>
+const remove = (label: string, change: (s: State) => State, action: string, arn = '*') => { if (confirm(`Delete ${label}?`)) perform(label + ' deleted.', change, action, arn) }
+
 /** Checkbox list that applies each change immediately. */
 function Toggles({ title, options, chosen, onChange }: { title: string; options: string[]; chosen: string[]; onChange: (next: string[]) => void }) {
   return (
     <fieldset><legend>{title}</legend>
-      {options.length ? options.map(o => <label className="check" key={o}><input type="checkbox" checked={chosen.includes(o)} onChange={e => onChange(e.target.checked ? [...chosen, o] : chosen.filter(x => x !== o))} /> {o}</label>) : <p className="muted">None created yet.</p>}
+      {options.length ? options.map(o => <label className="check" key={o}><input type="checkbox" checked={chosen.includes(o)} onChange={e => onChange(e.target.checked ? [...chosen, o] : chosen.filter(x => x !== o))} /> <span>{o}</span></label>) : <p className="muted">None created yet.</p>}
     </fieldset>
   )
 }
 
-export default function Iam({ state }: { state: State }) {
-  const [tab, setTab] = useState<(typeof TABS)[number]>('Users')
-  const [selected, setSelected] = useState('')
-  const [result, setResult] = useState<{ allowed: boolean; reason: string }>()
-  const user = state.users.find(u => u.name === selected)
-  const policyNames = policies(state).map(p => p.name)
-  const remove = (label: string, change: (s: State) => State) => () => { if (confirm(`Delete ${label}?`)) run(change) }
-
+function Users({ state }: { state: State }) {
+  const now = useNow(), [selected, setSelected] = useState(''), [secret, setSecret] = useState<{ user: string; id: string; secret: string }>()
+  const user = state.users.find(u => u.name === selected), keys = state.accessKeys.filter(k => k.user === selected)
+  const change = (what: Parameters<typeof updateUser>[2], action: string) => perform('User updated.', s => updateUser(s, selected, what), 'iam:' + action, userArn(selected))
+  function newKey() {
+    let made: typeof secret
+    if (perform('Access key created. Copy the secret now.', s => { const r = createAccessKey(s, selected); made = { user: selected, id: r.id, secret: r.secret }; return r.state }, 'iam:CreateAccessKey', userArn(selected))) setSecret(made)
+  }
+  const age = (t: number) => Math.max(0, Math.floor((now - t) / 86400000))
   return (
     <>
-      <h1>IAM</h1>
-      <div className="tabs" role="tablist">{TABS.map(t => <button key={t} role="tab" aria-selected={t === tab} onClick={() => { setTab(t); setResult(undefined) }}>{t}</button>)}</div>
-
-      {tab === 'Users' && <>
-        <Panel title={`Users (${state.users.length})`}>
-          <Table head={['User name', 'Groups', 'Console access', 'MFA', 'Actions']} empty="No IAM users."
-            rows={state.users.map(u => ({ key: u.name, selected: u.name === selected, cells: [<button className="link" onClick={() => setSelected(u.name)}>{u.name}</button>, u.groups.join(', ') || '–', u.console ? 'Enabled' : 'Disabled', u.mfa ? 'Enabled' : 'Not enabled', <button onClick={remove(u.name, s => deleteUser(s, u.name))}>Delete</button>] }))} />
-        </Panel>
-        {user && <Panel title={`User: ${user.name}`}>
-          <Facts items={[['ARN', `arn:aws:iam::123456789012:user/${user.name}`], ['Created', new Date(user.created).toLocaleString()]]} />
-          <label className="check"><input type="checkbox" checked={user.mfa} onChange={e => run(s => updateUser(s, user.name, { mfa: e.target.checked }))} /> MFA enabled (simulated)</label>
-          <label className="check"><input type="checkbox" checked={user.console} onChange={e => run(s => updateUser(s, user.name, { console: e.target.checked }))} /> Console access</label>
-          <Toggles title="Groups" options={state.userGroups.map(g => g.name)} chosen={user.groups} onChange={groups => run(s => updateUser(s, user.name, { groups }))} />
-          <Toggles title="Permissions policies" options={policyNames} chosen={user.policies} onChange={next => run(s => updateUser(s, user.name, { policies: next }))} />
-        </Panel>}
-        <Panel title="Create user">
-          <Form submit="Create user" onSubmit={d => run(s => createUser(s, String(d.get('name')), d.has('console')))}>
-            <Field label="User name"><input name="name" placeholder="developer-1" /></Field>
-            <label className="check"><input type="checkbox" name="console" /> Provide console access</label>
-          </Form>
-        </Panel>
-      </>}
-
-      {tab === 'User groups' && <>
-        <Panel title={`User groups (${state.userGroups.length})`}>
-          <Table head={['Group', 'Users', 'Policies', 'Actions']} empty="No user groups." rows={state.userGroups.map(g => ({ key: g.name, cells: [g.name, state.users.filter(u => u.groups.includes(g.name)).length, g.policies.join(', ') || '–', <button onClick={remove(g.name, s => deleteGroup(s, g.name))}>Delete</button>] }))} />
-        </Panel>
-        <Panel title="Create user group">
-          <Form submit="Create group" onSubmit={d => run(s => createGroup(s, String(d.get('name')), d.getAll('policy').map(String)))}>
-            <Field label="Group name"><input name="name" placeholder="developers" /></Field>
-            <Checks name="policy" options={policyNames} />
-          </Form>
-        </Panel>
-      </>}
-
-      {tab === 'Roles' && <>
-        <Panel title={`Roles (${state.roles.length})`}>
-          <Table head={['Role', 'Trusted service', 'Policies', 'Actions']} empty="No roles." rows={state.roles.map(r => ({ key: r.name, cells: [r.name, r.service, r.policies.join(', ') || '–', <button onClick={remove(r.name, s => deleteRole(s, r.name))}>Delete</button>] }))} />
-        </Panel>
-        <Panel title="Create role">
-          <Form submit="Create role" onSubmit={d => run(s => createRole(s, String(d.get('name')), String(d.get('service')), d.getAll('policy').map(String)))}>
-            <Field label="Role name"><input name="name" placeholder="ec2-s3-reader" /></Field>
-            <Field label="Trusted service"><select name="service"><option>ec2.amazonaws.com</option><option>lambda.amazonaws.com</option></select></Field>
-            <Checks name="policy" options={policyNames} />
-          </Form>
-        </Panel>
-      </>}
-
-      {tab === 'Policies' && <>
-        <Panel title="Policies">
-          <Table head={['Policy', 'Type', 'Statements']} empty="" rows={policies(state).map(p => ({ key: p.name, cells: [p.name, p.managed ? 'AWS managed' : 'Customer managed', p.statements.map(t => `${t.effect} ${t.action}`).join(', ')] }))} />
-        </Panel>
-        <Panel title="Create policy">
-          <Form submit="Create policy" onSubmit={d => run(s => createPolicy(s, String(d.get('name')), d.get('effect') as 'Allow' | 'Deny', String(d.get('action'))))}>
-            <Field label="Policy name"><input name="name" placeholder="deny-s3-delete" /></Field>
-            <Field label="Effect"><select name="effect"><option>Allow</option><option>Deny</option></select></Field>
-            <Field label="Action"><input name="action" defaultValue="s3:DeleteObject" /></Field>
-          </Form>
-        </Panel>
-      </>}
-
-      {tab === 'Policy simulator' && <Panel title="Test a permission">
-        <Form submit="Run simulation" onSubmit={d => { try { setResult(evaluate(state, String(d.get('user')), String(d.get('action')))); return '' } catch (e) { setResult(undefined); return (e as Error).message } }}>
-          <Field label="User"><select name="user">{state.users.map(u => <option key={u.name}>{u.name}</option>)}</select></Field>
-          <Field label="Action"><input name="action" defaultValue="s3:GetObject" /></Field>
-        </Form>
-        {result && <p className={result.allowed ? 'success' : 'error'} role="status">{result.allowed ? 'Allowed' : 'Denied'} · {result.reason}</p>}
+      <h1>Users</h1>
+      <Panel title={`Users (${state.users.length})`}>
+        <Table head={['User name', 'Groups', 'Console access', 'MFA', 'Access keys', 'Last sign-in', 'Actions']} empty="No IAM users."
+          rows={state.users.map(u => ({ key: u.name, selected: u.name === selected, onClick: () => { if (u.name !== selected) setSecret(undefined); setSelected(u.name) }, cells: [<button className="link">{u.name}</button>, u.groups.join(', ') || '–', u.console ? 'Enabled' : 'Disabled', u.mfa ? 'Enabled' : 'Not enabled', state.accessKeys.filter(k => k.user === u.name && k.active).length + ' active', u.lastSignIn ? new Date(u.lastSignIn).toLocaleString() : 'Never', <button onClick={e => { e.stopPropagation(); remove(u.name, s => deleteUser(s, u.name), 'iam:DeleteUser', userArn(u.name)) }}>Delete</button>] }))} />
+      </Panel>
+      {user && <Panel title={`User: ${user.name}`}>
+        <Facts items={[['ARN', userArn(user.name)], ['Created', new Date(user.created).toLocaleString()], ['Sign-in account ID', ACCOUNT], ['Practice password', user.console ? <code>{user.password}</code> : 'Console access is off']]} />
+        <div className="row"><button onClick={() => perform('New practice password set.', s => resetPassword(s, user.name), 'iam:UpdateLoginProfile', userArn(user.name))}>Reset password</button></div>
+        <p className="muted">AWS shows a password only once. The simulator keeps it here so you can practise signing in. Use the account menu to sign out, then sign in as this user.</p>
+        <label className="check"><input type="checkbox" checked={user.console} onChange={e => change({ console: e.target.checked }, e.target.checked ? 'CreateLoginProfile' : 'DeleteLoginProfile')} /> <span>Console access</span></label>
+        <label className="check"><input type="checkbox" checked={user.mfa} onChange={e => change({ mfa: e.target.checked }, e.target.checked ? 'EnableMFADevice' : 'DeactivateMFADevice')} /> <span>MFA device (simulated authenticator)</span></label>
+        <h3>Access keys ({keys.length} of 2)</h3>
+        <Table head={['Access key ID', 'Status', 'Age', 'Last used', 'Actions']} empty="No access keys." rows={keys.map(k => ({ key: k.id, cells: [k.id, <Status value={k.active ? 'active' : 'inactive'} />, `${age(k.created)} days${age(k.created) >= 90 ? ' · rotate it' : ''}`, k.lastUsed ? `${new Date(k.lastUsed).toLocaleString()} · ${k.lastService}` : 'Never',
+          <span className="row"><button onClick={() => perform(k.active ? 'Key deactivated.' : 'Key activated.', s => setKeyActive(s, k.id, !k.active), 'iam:UpdateAccessKey', userArn(user.name))}>{k.active ? 'Deactivate' : 'Activate'}</button><button disabled={k.active} onClick={() => remove(k.id, s => deleteAccessKey(s, k.id), 'iam:DeleteAccessKey', userArn(user.name))}>Delete</button></span>] }))} />
+        <button onClick={newKey}>Create access key</button>
+        {secret?.user === user.name && <div className="note"><p><b>Save this secret now.</b> It is not stored and cannot be shown again.</p><Facts items={[['Access key ID', <code>{secret.id}</code>], ['Secret access key', <code>{secret.secret}</code>]]} />
+          <p>To use it in CloudShell:</p><pre>{`aws configure set aws_access_key_id ${secret.id}\naws configure set aws_secret_access_key ${secret.secret}\naws sts get-caller-identity`}</pre>
+          <div className="row"><button onClick={() => download(user.name + '_accessKeys.csv', `Access key ID,Secret access key\n${secret.id},${secret.secret}\n`)}>Download .csv file</button><button onClick={() => setSecret(undefined)}>Done</button></div></div>}
+        <Toggles title="Groups" options={state.userGroups.map(g => g.name)} chosen={user.groups} onChange={groups => change({ groups }, groups.length > user.groups.length ? 'AddUserToGroup' : 'RemoveUserFromGroup')} />
+        <Toggles title="Permissions policies" options={names(state)} chosen={user.policies} onChange={next => change({ policies: next }, next.length > user.policies.length ? 'AttachUserPolicy' : 'DetachUserPolicy')} />
       </Panel>}
+      <Drawer title="Create user" open={!state.users.length}>
+        <Form submit="Create user" onSubmit={d => { const name = text(d, 'name'), e = run(s => createUser(s, name, d.has('console')), 'iam:CreateUser', userArn(name)); if (!e) setSelected(name); return e }}>
+          <Field label="User name"><input name="name" placeholder="developer-1" autoCapitalize="off" /></Field><Check name="console" label="Provide console access with a generated practice password" on />
+        </Form>
+      </Drawer>
     </>
   )
 }
+
+const Groups = ({ state }: { state: State }) => (
+  <>
+    <h1>User groups</h1>
+    <Panel title={`User groups (${state.userGroups.length})`}><Table head={['Group', 'Users', 'Policies', 'Actions']} empty="No user groups." rows={state.userGroups.map(g => ({ key: g.name, cells: [g.name, state.users.filter(u => u.groups.includes(g.name)).length, g.policies.join(', ') || '–', <button onClick={() => remove(g.name, s => deleteGroup(s, g.name), 'iam:DeleteGroup')}>Delete</button>] }))} /></Panel>
+    <Panel title="Create user group"><Form submit="Create group" onSubmit={d => run(s => createGroup(s, text(d, 'name'), all(d, 'policy')), 'iam:CreateGroup')}><Field label="Group name"><input name="name" placeholder="developers" autoCapitalize="off" /></Field><Checks options={names(state)} /><br /></Form></Panel>
+  </>
+)
+
+const Roles = ({ state }: { state: State }) => (
+  <>
+    <h1>Roles</h1>
+    <Panel title={`Roles (${state.roles.length})`}><Table head={['Role', 'Trusted entity', 'Policies', 'Actions']} empty="No roles." rows={state.roles.map(r => ({ key: r.name, cells: [r.name, r.service === THIS_ACCOUNT ? 'This account' : r.service, r.policies.join(', ') || '–', <button onClick={() => remove(r.name, s => deleteRole(s, r.name), 'iam:DeleteRole', roleArn(r.name))}>Delete</button>] }))} /></Panel>
+    <Panel title="Create role"><Form submit="Create role" onSubmit={d => run(s => createRole(s, text(d, 'name'), text(d, 'service'), all(d, 'policy')), 'iam:CreateRole', roleArn(text(d, 'name')))}>
+      <Field label="Role name"><input name="name" placeholder="ec2-s3-reader" autoCapitalize="off" /></Field><Field label="Trusted entity" hint="Choose this account to let IAM users switch to the role."><Options name="service" items={TRUST.map(t => [t, t === THIS_ACCOUNT ? `This account (${ACCOUNT})` : t])} /></Field><Checks options={names(state)} /><br /></Form>
+      <Note>To switch roles, sign in as an IAM user that is allowed sts:AssumeRole on the role, then open the account menu. Role sessions last one hour. Trust between accounts, federation and permissions boundaries are not built.</Note></Panel>
+  </>
+)
+
+const SAMPLE = JSON.stringify({ Version: '2012-10-17', Statement: [{ Sid: 'ReadReports', Effect: 'Allow', Action: ['s3:GetObject', 's3:ListBucket'], Resource: ['arn:aws:s3:::my-practice-bucket', 'arn:aws:s3:::my-practice-bucket/*'] }] }, null, 2)
+function Policies({ state }: { state: State }) {
+  const [selected, setSelected] = useState(''), p = policies(state).find(x => x.name === selected)
+  return (
+    <>
+      <h1>Policies</h1>
+      <Panel title="Policies"><Table head={['Policy', 'Type', 'Actions']} empty="" rows={policies(state).map(x => ({ key: x.name, selected: x.name === selected, onClick: () => setSelected(x.name), cells: [<button className="link">{x.name}</button>, x.managed ? 'AWS managed' : 'Customer managed', x.managed ? '–' : <button onClick={e => { e.stopPropagation(); remove(x.name, s => deletePolicy(s, x.name), 'iam:DeletePolicy') }}>Delete</button>] }))} /></Panel>
+      {p && <Panel title={p.name}><pre className="code">{policyDocument(p)}</pre>{p.managed && <Note>A shortened version of the AWS policy, covering the services in this simulator.</Note>}</Panel>}
+      <Panel title="Create policy"><Form keep submit="Create policy" onSubmit={d => run(s => createPolicyJson(s, text(d, 'name'), text(d, 'json')), 'iam:CreatePolicy')}>
+        <Field label="Policy name"><input name="name" placeholder="read-reports" autoCapitalize="off" /></Field><Field label="Policy document (JSON)" hint="Supports Effect, Action, Resource and the aws:MultiFactorAuthPresent condition. Anything else is rejected."><textarea name="json" className="code" rows={14} spellCheck={false} defaultValue={SAMPLE} /></Field></Form>
+        <Note>Resource limits apply to S3, IAM and sts:AssumeRole. Other services check the action against Resource "*".</Note></Panel>
+    </>
+  )
+}
+
+function Simulator({ state }: { state: State }) {
+  const [result, setResult] = useState<Decision>()
+  return (
+    <>
+      <h1>Policy simulator</h1>
+      <Panel title="Test a permission">
+        <Form keep submit="Run simulation" onSubmit={d => { try { setResult(evaluate(state, text(d, 'user'), text(d, 'action'), text(d, 'resource') || '*', d.has('mfa'))); return '' } catch (e) { setResult(undefined); return (e as Error).message } }}>
+          <Field label="User"><Options name="user" items={state.users.map(u => [u.name, u.name])} /></Field><Field label="Action"><input name="action" defaultValue="s3:GetObject" autoCapitalize="off" /></Field><Field label="Resource"><input name="resource" defaultValue="*" placeholder="arn:aws:s3:::my-practice-bucket/report.txt" autoCapitalize="off" /></Field><Check name="mfa" label="Signed in with MFA" />
+        </Form>
+        {result && <p className={result.allowed ? 'success' : 'error'} role="status">{result.allowed ? 'Allowed' : 'Denied'} · {result.reason}</p>}
+      </Panel>
+    </>
+  )
+}
+
+function Account({ state }: { state: State }) {
+  const p = state.passwordPolicy, [problems, setProblems] = useState<string[]>()
+  return (
+    <>
+      <h1>Account settings</h1>
+      <Panel title="Password policy"><Form keep submit="Save changes" onSubmit={d => run(s => setPasswordPolicy(s, { length: num(d, 'length'), upper: d.has('upper'), lower: d.has('lower'), number: d.has('number'), symbol: d.has('symbol'), expireDays: num(d, 'expire') }), 'iam:UpdateAccountPasswordPolicy')}>
+        <Field label="Minimum length"><input name="length" type="number" defaultValue={p.length} /></Field><Check name="upper" label="Require an uppercase letter" on={p.upper} /><Check name="lower" label="Require a lowercase letter" on={p.lower} /><Check name="number" label="Require a number" on={p.number} /><Check name="symbol" label="Require a symbol" on={p.symbol} />
+        <Field label="Passwords expire after (days)" hint="0 means never."><input name="expire" type="number" defaultValue={p.expireDays} /></Field></Form></Panel>
+      <Panel title="Try a password against the policy"><Form keep submit="Check" onSubmit={d => { setProblems(passwordProblems(p, text(d, 'sample'))); return '' }}><Field label="Made-up password" hint="Do not type a real one. It is not saved."><input name="sample" autoComplete="off" autoCapitalize="off" /></Field></Form>{problems && <p role="status" className={problems.length ? 'error' : 'success'}>{problems.length ? 'Needs ' + problems.join(', ') + '.' : 'Meets the policy.'}</p>}</Panel>
+    </>
+  )
+}
+
+const Report = ({ state }: { state: State }) => (
+  <>
+    <h1>Credential report</h1>
+    <Panel title="All users and their credentials" actions={<button onClick={() => download('credential_report.csv', credentialReport(state))}>Download report</button>}>
+      <Table head={['User', 'Password', 'MFA', 'Active keys', 'Last used by keys']} empty="No IAM users." rows={state.users.map(u => { const keys = state.accessKeys.filter(k => k.user === u.name); return { key: u.name, cells: [u.name, u.console ? 'Enabled' : 'None', u.mfa ? 'Yes' : <b className="bad">No</b>, keys.filter(k => k.active).length, keys.map(k => k.lastService).filter(Boolean).join(', ') || '–'] } })} />
+    </Panel>
+  </>
+)

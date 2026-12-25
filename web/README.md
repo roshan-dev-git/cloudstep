@@ -1,15 +1,38 @@
 # Cloudstep web (React + TypeScript)
 
-New version of the simulator, moving over screen by screen. Nothing calls AWS; data stays in the browser.
+A practice AWS console. Nothing calls AWS, and data stays in the browser. The original app is unchanged and is published at `/classic/`.
 
-Done: console home, EC2 (launch, lifecycle, details), S3 (buckets, text objects), VPC (VPCs, subnets), IAM (users, groups, roles, policies, policy simulator).
-Not moved yet: CloudShell, other services, labs, practice exam. The original app has them and is published at /classic/.
+## Built
+- IAM: users, groups, roles, JSON policies, policy simulator, sign-in with MFA, role switching, practice access keys, password policy, credential report
+- EC2: instances, launch templates, AMIs, volumes, snapshots, recycle bin, security groups, key pairs
+- Load balancing and scaling: Application and Network Load Balancers, target groups, Auto Scaling with target tracking
+- EFS, S3 (text objects and versioning), VPC (VPCs and subnets)
+- RDS: Multi-AZ, failover, read replicas, snapshots, point-in-time restore, storage autoscaling
+- Route 53: hosted zones, seven routing policies, health checks, DNS tester with TTL caching
+- CloudShell with a simulated AWS CLI
+- 13 labs, 76 guided workflows, 32 exercises, 65 questions and a timed mock. Lab and question progress is shared with the original app.
 
+## Not built here
+- Aurora, RDS Proxy, ElastiCache, cross-Region replicas
+- Gateway and Classic Load Balancers; step, scheduled and predictive scaling
+- Geoproximity routing, CloudWatch alarm health checks, Resolver endpoints, domain registration
+- Permissions boundaries, federation, and policy conditions other than MFA
+- Fast Snapshot Restore, cross-Region copies
+- VPC route tables, gateways, NAT, network ACLs, peering and endpoints
+- S3 storage classes, lifecycle, replication, bucket policies and websites
+- The original app's application builder, wider service catalog and PDF reader
+
+The original app covers some of these. Waiting times are shortened, and the screens say so where it matters.
+
+## Develop
     npm install
     npm run dev       # local development
     npm test          # simulator rules
     npm run build     # output in dist/
     npm run deploy    # publishes to your Cloudflare account (run `npx wrangler login` first)
+
+## Vercel or Render
+Import the repository and leave the root directory as the repository root. `vercel.json` and `render.yaml` there hold the build settings. On Render, choose New > Blueprint. The site is static, so free plans are enough.
 
 ## Cloudflare: build from GitHub
 In the Cloudflare dashboard, create a Worker by importing this repository, then set:
