@@ -76,7 +76,7 @@ const Roles = ({ state }: { state: State }) => (
     <Panel title={`Roles (${state.roles.length})`}><Table head={['Role', 'Trusted entity', 'Policies', 'Actions']} empty="No roles." rows={state.roles.map(r => ({ key: r.name, cells: [r.name, r.service === THIS_ACCOUNT ? 'This account' : r.service, r.policies.join(', ') || '–', <button onClick={() => remove(r.name, s => deleteRole(s, r.name), 'iam:DeleteRole', roleArn(r.name))}>Delete</button>] }))} /></Panel>
     <Panel title="Create role"><Form submit="Create role" onSubmit={d => run(s => createRole(s, text(d, 'name'), text(d, 'service'), all(d, 'policy')), 'iam:CreateRole', roleArn(text(d, 'name')))}>
       <Field label="Role name"><input name="name" placeholder="ec2-s3-reader" autoCapitalize="off" /></Field><Field label="Trusted entity" hint="Choose this account to let IAM users switch to the role."><Options name="service" items={TRUST.map(t => [t, t === THIS_ACCOUNT ? `This account (${ACCOUNT})` : t])} /></Field><Checks options={names(state)} /><br /></Form>
-      <Note>To switch roles, sign in as an IAM user that is allowed sts:AssumeRole on the role, then open the account menu. Role sessions last one hour. Trust between accounts, federation and permissions boundaries are not built.</Note></Panel>
+      <Note>To switch roles, sign in as an IAM user that is allowed sts:AssumeRole on the role, then open the account menu. Role sessions last one hour. Test permissions boundaries, conditions and SCPs in <a href="#/access">Advanced IAM</a>. They do not limit users in this account, and trust between accounts is not built.</Note></Panel>
   </>
 )
 

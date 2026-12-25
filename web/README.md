@@ -15,17 +15,29 @@ A practice AWS console. Nothing calls AWS, and data stays in the browser. The or
 - RDS: Multi-AZ, failover, read replicas, snapshots, point-in-time restore, storage autoscaling
 - Route 53: hosted zones, seven routing policies, health checks, DNS tester with TTL caching
 - CloudShell with a simulated AWS CLI
+- 85 more services on one shared engine (`src/svc`), 136 pages in total. They work together: an S3 upload can go through SNS and SQS to Lambda and DynamoDB, an alarm can stop an EC2 instance, and a CloudFormation stack creates resources you find in their own consoles
+  - Compute and containers: Lambda, ECS, ECR, EKS, Elastic Beanstalk, Batch, Amplify, Outposts
+  - Data: DynamoDB, Aurora, RDS Proxy, ElastiCache, DocumentDB, Neptune, Keyspaces, Timestream, DMS
+  - Storage: S3 events, access points, Object Lambda, Object Lock, CORS, logs and batch jobs, FSx, Storage Gateway, Transfer Family, DataSync, Snowball, AWS Backup
+  - Networking: CloudFront, Global Accelerator, API Gateway, Transit Gateway, VPN, Direct Connect, Network Firewall, IPv6, mirroring, Resolver, geoproximity, Gateway and Classic Load Balancers
+  - Integration and analytics: SQS, SNS, EventBridge, Kinesis, Firehose, MQ, Step Functions, SES, Athena, Glue, Redshift, OpenSearch, EMR, QuickSight, Lake Formation, Flink, MSK
+  - Security: Cognito, WAF, Shield, KMS, Parameter Store, Secrets Manager, ACM, CloudHSM, GuardDuty, Inspector, Macie, Organizations, Identity Center, Directory Service, Control Tower, policy evaluation
+  - Management and migration: CloudWatch, CloudTrail, Config, CloudFormation, Systems Manager, Cost Explorer, Trusted Advisor, Well-Architected Tool, DRS, MGN, Application Discovery
+  - Machine learning: Rekognition, Transcribe, Polly, Translate, Lex, Comprehend, SageMaker, Kendra, Personalize, Textract
+- A course path with steps in the order of the Solutions Architect Associate course, most with an automatic check against the practice account
 - 8 guided CloudShell labs, 13 labs, 76 guided workflows, 32 exercises, 65 questions and a timed mock. Lab and question progress is shared with the original app.
 
 ## Not built here
-- Aurora, RDS Proxy, ElastiCache, cross-Region replicas
-- Gateway and Classic Load Balancers; step, scheduled and predictive scaling
-- Geoproximity routing, CloudWatch alarm health checks, Resolver endpoints, domain registration
-- Permissions boundaries, federation, and policy conditions other than MFA
-- Fast Snapshot Restore, cross-Region copies
-- IPv6, egress-only gateways, Transit Gateway, VPN, Direct Connect, endpoint policies, S3 interface endpoints, the default security group
-- S3 Object Lock, ACLs, access points, event notifications, inventory, access logs, multipart upload, Transfer Acceleration, KMS key permissions, access from other accounts
-- The original app's application builder, wider service catalog and PDF reader
+- Each service page ends with its own "Not built here" note
+- Your own code in Lambda, containers or Spark. You choose prepared examples
+- Real machine learning. Results come from simple rules on the text you type
+- Links from Transit Gateway, VPN, Direct Connect, IPv6 and Network Firewall to the VPC route tables. Those pages test paths by themselves
+- Permissions boundaries, SCPs and policy conditions other than MFA for signed-in users. Advanced IAM and Organizations evaluate them as exercises
+- Step, scheduled and predictive scaling on a live Auto Scaling group
+- The new services in the CloudShell AWS CLI
+- CloudFormation in YAML, and most resource types
+- Cross-Region database replicas, RDS Custom, domain registration, DNSSEC, S3 ACLs, real multipart upload, access from other accounts, the default security group
+- The original app's application builder and PDF reader
 
 The original app covers some of these. Waiting times are shortened, and the screens say so where it matters.
 

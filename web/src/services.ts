@@ -1,5 +1,6 @@
+import { KIT } from './svc'
 export interface Service { key: string; name: string; group: string; about: string; /** Permission needed to open the service. */ action: string; pages: [path: string, label: string][] }
-export const SERVICES: Service[] = [
+const CORE: Service[] = [
   { key: 'ec2', name: 'EC2', group: 'Compute', about: 'Virtual servers in the cloud', action: 'ec2:DescribeInstances', pages: [['', 'Instances'], ['launch', 'Launch an instance'], ['types', 'Instance types'], ['templates', 'Launch templates'], ['spot', 'Spot requests'], ['fleets', 'Spot Fleets'], ['purchasing', 'Pricing and Savings Plans'], ['hosts', 'Dedicated Hosts'], ['capacity', 'Capacity Reservations'], ['amis', 'AMIs'], ['volumes', 'Volumes'], ['snapshots', 'Snapshots'], ['security-groups', 'Security groups'], ['placement-groups', 'Placement groups'], ['key-pairs', 'Key pairs'], ['network-interfaces', 'Network interfaces'], ['connect', 'Connect to an instance'], ['load-balancers', 'Load balancers'], ['target-groups', 'Target groups'], ['auto-scaling', 'Auto Scaling groups']] },
   { key: 's3', name: 'S3', group: 'Storage', about: 'Scalable storage in the cloud', action: 's3:ListAllMyBuckets', pages: [['', 'Buckets']] },
   { key: 'efs', name: 'EFS', group: 'Storage', about: 'Managed file storage for EC2', action: 'elasticfilesystem:DescribeFileSystems', pages: [['', 'File systems']] },
@@ -8,4 +9,6 @@ export const SERVICES: Service[] = [
   { key: 'route53', name: 'Route 53', group: 'Networking', about: 'Scalable DNS and domain names', action: 'route53:ListHostedZones', pages: [['', 'Hosted zones'], ['health', 'Health checks'], ['test', 'Test DNS answers']] },
   { key: 'iam', name: 'IAM', group: 'Security', about: 'Manage access to AWS resources', action: 'iam:ListUsers', pages: [['', 'Users'], ['groups', 'User groups'], ['roles', 'Roles'], ['policies', 'Policies'], ['simulator', 'Policy simulator'], ['account', 'Account settings'], ['report', 'Credential report']] },
 ]
-export const LEARN: [string, string][] = [['', 'Labs'], ['workflows', 'Guided workflows'], ['exercises', 'Section exercises'], ['practice', 'Practice and mock exam'], ['progress', 'Progress']]
+const ORDER = ['Compute', 'Containers', 'Storage', 'Database', 'Networking', 'Security', 'Application Integration', 'Analytics', 'Management', 'Migration', 'Machine Learning', 'Business Applications', 'Front-end and mobile']
+export const SERVICES: Service[] = [...CORE, ...KIT.map(s => ({ key: s.key, name: s.name, group: s.group, about: s.about, action: `${s.prefix}:List${s.kinds[0].many.replace(/[^A-Za-z0-9]/g, '')}`, pages: s.kinds.map((k, n): [string, string] => [n ? k.key : '', k.many]) }))].sort((a, b) => ORDER.indexOf(a.group) - ORDER.indexOf(b.group))
+export const LEARN: [string, string][] = [['', 'Labs'], ['course', 'Course path'], ['workflows', 'Guided workflows'], ['exercises', 'Section exercises'], ['practice', 'Practice and mock exam'], ['progress', 'Progress']]

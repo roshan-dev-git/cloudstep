@@ -92,7 +92,7 @@ function Databases({ state }: { state: State }) {
           <Field label="Backup retention (days)"><input name="backup" type="number" defaultValue={d.backupDays} /></Field><Field label="Security group"><Options name="group" value={d.groupId} items={groupOptions(state, d.vpcId)} /></Field>
           <Check name="multi" label="Multi-AZ. Turning it on needs no downtime." on={d.multiAz} /><Check name="protect" label="Deletion protection" on={d.protect} /></Form>}
       </Panel>}
-      <Note>Aurora, RDS Proxy, RDS Custom and ElastiCache are not built in this version. The original app covers them in guided workflows.</Note>
+      <Note><a href="#/aurora">Aurora and RDS Proxy</a> and <a href="#/elasticache">ElastiCache</a> have their own pages. RDS Custom is not built.</Note>
     </>
   )
 }

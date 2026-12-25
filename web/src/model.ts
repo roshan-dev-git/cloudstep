@@ -1,3 +1,4 @@
+import type { Item } from './svc/kit'
 // Pure simulator logic: no React and no browser APIs, so it can be tested directly.
 // This file holds the shared state, VPC basics, security groups and EC2. Other services live in ./sim.
 import type { AccessKey, IamGroup, IamUser, PasswordPolicy, Policy, Role, Session } from './sim/iam'
@@ -59,6 +60,8 @@ export interface State {
   spikes: Record<string, number>
   /** Zone where AWS has run out of spare capacity in the simulation, or ''. */
   shortage: string
+  /** Resources of every service described in svc/. */
+  items: Item[]
   shell: Shell
 }
 
@@ -90,7 +93,7 @@ export const empty = (): State => ({
   databases: [], dbSnapshots: [],
   igws: [], routeTables: [], eips: [], nats: [], acls: [], peerings: [], endpoints: [], flowLogs: [],
   zones: [], records: [], healthChecks: [],
-  spotRequests: [], fleets: [], hosts: [], capacity: [], reserved: [], savings: [], placements: [], enis: [], spikes: {}, shortage: '',
+  spotRequests: [], fleets: [], hosts: [], capacity: [], reserved: [], savings: [], placements: [], enis: [], spikes: {}, shortage: '', items: [],
   shell: { files: {}, dirs: [SHELL_HOME], history: [], done: [] },
 })
 

@@ -64,7 +64,7 @@ export function LoadBalancers({ state }: { state: State }) {
           <Field label={`Port 80 forwards to`}><Options name="group" items={groupsFor(type)} /></Field>
         </Form>
       </Drawer>
-      <Note>Gateway and Classic Load Balancers, UDP and TLS listeners are not built. The original app covers the gateway type in a guided workflow.</Note>
+      <Note>Gateway and Classic Load Balancers are in <a href="#/elb-more">Load balancing extras</a>. UDP and TLS listeners are not built.</Note>
     </>
   )
 }
@@ -145,7 +145,7 @@ export function AutoScaling({ state }: { state: State }) {
         </Form>
         {!state.templates.length && <button onClick={() => go('ec2/templates')}>Create a launch template</button>}
       </Drawer>
-      <Note>The cooldown is {COOLDOWN_MS / 1000} seconds here and 300 in AWS. Step, scheduled and predictive scaling are not built.</Note>
+      <Note>The cooldown is {COOLDOWN_MS / 1000} seconds here and 300 in AWS. Compare step, scheduled and predictive scaling in <a href="#/elb-more/scaling">Auto Scaling policies</a>. They do not act on this group.</Note>
     </>
   )
 }

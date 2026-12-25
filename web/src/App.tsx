@@ -19,6 +19,10 @@ import Vpc from './pages/Vpc'
 import Rds from './pages/Rds'
 import Route53 from './pages/Route53'
 import Iam from './pages/Iam'
+import ServicePage from './pages/ServicePage'
+import { KIT } from './svc'
+
+import Course from './pages/Course'
 
 const Learn = lazy(() => import('./pages/Learn'))
 const read = () => location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent)
@@ -46,6 +50,8 @@ function screen(state: State, page: string, arg = '', sub = ''): ReactNode {
   if (page === 'rds') return <Rds key={arg} state={state} page={arg} />
   if (page === 'route53') return <Route53 key={arg} state={state} page={arg} />
   if (page === 'iam') return <Iam key={arg} state={state} page={arg} />
+  const kit = KIT.find(x => x.key === page)
+  if (kit) return <ServicePage key={page + arg} state={state} service={kit} page={arg} />
   return <Home state={state} />
 }
 
@@ -97,7 +103,7 @@ export default function App() {
         <span className="region">Asia Pacific (Mumbai)</span>
         <button className="icon who" aria-label="Account menu" aria-expanded={open === 'account'} onClick={() => toggle('account')}>{person} ▾</button>
         {open === 'services' && <div className="menu services">{[...new Set(SERVICES.map(s => s.group))].map(g => <div key={g}><h3>{g}</h3>{SERVICES.filter(s => s.group === g).map(s => <button key={s.key} onClick={() => { setOpen(''); go(s.key) }}>{s.name}<small>{s.about}</small></button>)}</div>)}
-          <div><h3>Learning</h3>{LEARN.map(([p, label]) => <button key={p} onClick={() => { setOpen(''); go('learn/' + p) }}>{label}</button>)}<a href="classic/">Original app (all services)</a></div></div>}
+          <div><h3>Learning</h3>{LEARN.map(([p, label]) => <button key={p} onClick={() => { setOpen(''); go('learn/' + p) }}>{label}</button>)}<a href="classic/">Original app</a></div></div>}
         {open === 'account' && <div className="menu account">
           <p>Account ID: {ACCOUNT}<br />{who.kind === 'root' ? 'Root user' : who.kind === 'user' ? `IAM user: ${who.name}` : `Role: ${who.name} (from ${who.from})`}
             {who.kind !== 'root' && <><br />Session ends {new Date(who.expires).toLocaleTimeString()}{who.mfa ? ' · MFA used' : ''}</>}</p>
@@ -114,13 +120,14 @@ export default function App() {
           <a href="#/" className={page === '' ? 'on' : ''}>Console Home</a>
           {!service && SERVICES.map(s => <a key={s.key} href={'#/' + s.key}>{s.name}</a>)}
           {!learn && <a href="#/learn">Labs and practice</a>}
-          <a href="classic/">Original app (all services)</a>
+          <a href="classic/">Original app</a>
         </nav>
         <main>
           {(service || learn) && <p className="crumbs"><a href={'#/' + page}>{service?.name ?? 'Learning'}</a> › {current[1]}</p>}
           <Flashes flashes={flashes} />
           {!allowed ? <section className="panel"><h1>Access denied</h1><p className="error" role="alert">You are not authorized to perform: {service!.action}. Ask an administrator for a policy that allows it, or switch to another role.</p></section>
-            : learn ? <Suspense fallback={<p>Loading…</p>}><Learn key={arg} page={arg} openShell={() => setShell(true)} /></Suspense> : screen(state, page, arg, sub)}
+            : learn && arg === 'course' ? <Course state={state} />
+              : learn ? <Suspense fallback={<p>Loading…</p>}><Learn key={arg} page={arg} openShell={() => setShell(true)} /></Suspense> : screen(state, page, arg, sub)}
         </main>
       </div>
       <footer>Practice simulator. Not affiliated with AWS. Nothing here creates or charges real AWS resources.</footer>

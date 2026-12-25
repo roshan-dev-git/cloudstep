@@ -16,7 +16,7 @@ export type Session =
 
 export const ACCOUNT = '123456789012'
 export const THIS_ACCOUNT = `arn:aws:iam::${ACCOUNT}:root`
-export const TRUST = ['ec2.amazonaws.com', 'lambda.amazonaws.com', THIS_ACCOUNT]
+export const TRUST = ['ec2.amazonaws.com', 'lambda.amazonaws.com', 'ecs-tasks.amazonaws.com', 'states.amazonaws.com', 'cognito-identity.amazonaws.com', 'cloudformation.amazonaws.com', THIS_ACCOUNT]
 export const USER_HOURS = 12, ROLE_HOURS = 1
 const HOUR = 3600000, DAY = 24 * HOUR
 
@@ -27,6 +27,7 @@ export const MANAGED: Policy[] = [
   managed('AmazonS3FullAccess', 's3:*'), managed('AmazonS3ReadOnlyAccess', 's3:Get*', 's3:List*'),
   managed('AmazonElasticFileSystemFullAccess', 'elasticfilesystem:*'), managed('AmazonRDSFullAccess', 'rds:*'), managed('AmazonRoute53FullAccess', 'route53:*'),
   managed('AmazonSSMManagedInstanceCore', 'ssm:*', 'ssmmessages:*', 'ec2messages:*'), managed('IAMReadOnlyAccess', 'iam:Get*', 'iam:List*'),
+  managed('AWSLambdaBasicExecutionRole', 'logs:*'), managed('AmazonDynamoDBFullAccess', 'dynamodb:*'), managed('AmazonSQSFullAccess', 'sqs:*'), managed('AmazonSNSFullAccess', 'sns:*'), managed('AmazonKinesisFullAccess', 'kinesis:*'), managed('AmazonSESFullAccess', 'ses:*'), managed('SecretsManagerReadWrite', 'secretsmanager:*'), managed('AWSLambda_FullAccess', 'lambda:*'), managed('CloudWatchFullAccess', 'cloudwatch:*', 'logs:*'),
   managed('IAMFullAccess', 'iam:*'), managed('IAMUserChangePassword', 'iam:ChangePassword', 'iam:GetAccountPasswordPolicy'),
 ]
 export const policies = (s: State) => [...MANAGED, ...s.customPolicies]

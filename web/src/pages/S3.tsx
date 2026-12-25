@@ -115,7 +115,7 @@ function Permissions({ state, open }: { state: State; open: s3.Bucket }) {
       <Panel title="Bucket policy" actions={<><button onClick={() => setDraft(example(open.name))}>Public read example</button><button onClick={() => setDraft(httpsOnly(open.name))}>HTTPS only example</button></>}>
         <Form keep submit="Save policy" onSubmit={() => run(s => s3.setBucketPolicy(s, open.name, draft), draft.trim() ? 's3:PutBucketPolicy' : 's3:DeleteBucketPolicy', arn(open.name))}><Field label="Policy JSON" hint="Leave it empty to delete the policy."><textarea rows={14} spellCheck={false} value={draft} onChange={e => setDraft(e.target.value)} /></Field></Form>
         <p>{open.policy ? 'A policy is saved.' : 'No policy is saved.'}</p>
-        <Note>Principals are "*" or users and roles in this account. An explicit deny here overrides any IAM policy. ACLs, access points and access from other accounts are not built.</Note>
+        <Note>Principals are "*" or users and roles in this account. An explicit deny here overrides any IAM policy. ACLs and access from other accounts are not built.</Note>
       </Panel>
     </>
   )
@@ -148,7 +148,7 @@ function Management({ state, open }: { state: State; open: s3.Bucket }) {
         </Form>
         <Note>Only objects uploaded after the rule are copied, and copies are not copied again to a third bucket. The replication role is assumed.</Note>
       </Panel>
-      <Note>Object Lock, event notifications, inventory, access logs, multipart upload and Transfer Acceleration are not built.</Note>
+      <Note>Events, access points, Object Lock, CORS, access logs, batch jobs and Storage Lens are in <a href="#/s3-features">S3 features</a>. Real multipart uploads are not built.</Note>
     </>
   )
 }

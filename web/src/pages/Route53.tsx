@@ -50,7 +50,7 @@ function Zones({ state }: { state: State }) {
           <fieldset><legend>VPCs for a private zone</legend>{state.vpcs.length ? state.vpcs.map(v => <Check key={v.id} name="vpc" value={v.id} label={v.name} />) : <p className="muted">No VPCs yet.</p>}</fieldset><br />
         </Form>
       </Drawer>
-      <Note>Domain registration, geoproximity routing, DNSSEC and Resolver endpoints are not built. Aliases work with load balancers only.</Note>
+      <Note>Geoproximity routing and Resolver endpoints are in <a href="#/resolver">Route 53 extras</a>. Domain registration and DNSSEC are not built. Aliases work with load balancers only.</Note>
     </>
   )
 }

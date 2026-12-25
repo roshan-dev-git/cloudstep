@@ -55,7 +55,7 @@ function Vpcs({ state }: { state: State }) {
         </Form>
         <Note>A VPC made this way has a main route table and a default network ACL, but no subnets and no route to the internet.</Note>
       </Drawer>
-      <Note>IPv6, Transit Gateway, VPN, Direct Connect and the default security group are not built.</Note>
+      <Note><a href="#/transit-gateway">Transit Gateway</a>, <a href="#/vpn">VPN</a>, <a href="#/directconnect">Direct Connect</a> and <a href="#/vpc-more/ipv6">IPv6</a> have their own pages. They do not change the route tables here. The default security group is not built.</Note>
     </>
   )
 }
