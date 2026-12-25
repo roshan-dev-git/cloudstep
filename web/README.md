@@ -14,8 +14,11 @@ A practice AWS console. Nothing calls AWS, and data stays in the browser. The or
 - VPC: a "VPC and more" wizard, public and private subnets, route tables, internet and NAT gateways, Elastic IPs, network ACLs, peering, gateway and interface endpoints, flow logs, and a connection test that explains each hop
 - RDS: Multi-AZ, failover, read replicas, snapshots, point-in-time restore, storage autoscaling
 - Route 53: hosted zones, seven routing policies, health checks, DNS tester with TTL caching
-- CloudShell with a simulated AWS CLI
-- 85 more services on one shared engine (`src/svc`), 136 pages in total. They work together: an S3 upload can go through SNS and SQS to Lambda and DynamoDB, an alarm can stop an EC2 instance, and a CloudFormation stack creates resources you find in their own consoles
+- CloudShell with a simulated AWS CLI for every service
+- 96 more services on one shared engine (`src/svc`), 170 pages in total. They work together: an S3 upload can go through SNS and SQS to Lambda and DynamoDB, an alarm can stop an EC2 instance, and a CloudFormation stack creates resources you find in their own consoles
+  - Foundations: choosing a Region, edge places, architectures step by step, 23 comparisons with a quiz, study plan, RAID, Docker, SDK scripts, DDoS designs, Resource Groups
+  - Identity on live requests: SCPs, permissions boundaries, conditions, access from other accounts
+  - Backups that restore into live resources, DMS that copies real rows, Beanstalk and CloudFormation (YAML and JSON) that create real simulated servers
   - Compute and containers: Lambda, ECS, ECR, EKS, Elastic Beanstalk, Batch, Amplify, Outposts
   - Data: DynamoDB, Aurora, RDS Proxy, ElastiCache, DocumentDB, Neptune, Keyspaces, Timestream, DMS
   - Storage: S3 events, access points, Object Lambda, Object Lock, CORS, logs and batch jobs, FSx, Storage Gateway, Transfer Family, DataSync, Snowball, AWS Backup
@@ -25,21 +28,17 @@ A practice AWS console. Nothing calls AWS, and data stays in the browser. The or
   - Management and migration: CloudWatch, CloudTrail, Config, CloudFormation, Systems Manager, Cost Explorer, Trusted Advisor, Well-Architected Tool, DRS, MGN, Application Discovery
   - Machine learning: Rekognition, Transcribe, Polly, Translate, Lex, Comprehend, SageMaker, Kendra, Personalize, Textract
 - A course path with steps in the order of the Solutions Architect Associate course, most with an automatic check against the practice account
-- 8 guided CloudShell labs, 13 labs, 76 guided workflows, 32 exercises, 65 questions and a timed mock. Lab and question progress is shared with the original app.
+- 12 guided CloudShell labs, 13 labs, 76 guided workflows, 32 exercises, 65 questions and a timed mock. Lab and question progress is shared with the original app.
 
-## Not built here
-- Each service page ends with its own "Not built here" note
-- Your own code in Lambda, containers or Spark. You choose prepared examples
-- Real machine learning. Results come from simple rules on the text you type
-- Links from Transit Gateway, VPN, Direct Connect, IPv6 and Network Firewall to the VPC route tables. Those pages test paths by themselves
-- Permissions boundaries, SCPs and policy conditions other than MFA for signed-in users. Advanced IAM and Organizations evaluate them as exercises
-- Step, scheduled and predictive scaling on a live Auto Scaling group
-- The new services in the CloudShell AWS CLI
-- CloudFormation in YAML, and most resource types
-- Cross-Region database replicas, RDS Custom, domain registration, DNSSEC, S3 ACLs, real multipart upload, access from other accounts, the default security group
-- The original app's application builder and PDF reader
+## What stays simulated
+- Nothing reaches AWS. There are no real servers, bills, emails, text messages or phone calls. Each service page ends with its own note where this matters
+- Your own code runs for Lambda (Node.js), SDK scripts, notebooks, SQL and CloudFormation, inside the browser. Python, Java, Spark and real container images do not run
+- Machine learning answers come from simple rules on the text you type. KMS encodes text and does not encrypt it, so never paste real secrets
+- kubectl, Helm, docker and redis-cli know the common commands only
+- CloudFormation knows the resource types of the course and refuses others by name
+- The application builder and the PDF reader exist only in the original app at `/classic/`
 
-The original app covers some of these. Waiting times are shortened, and the screens say so where it matters.
+Waiting times are shortened, and the screens say so where it matters.
 
 ## Develop
     npm install

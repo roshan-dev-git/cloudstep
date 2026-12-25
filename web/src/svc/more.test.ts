@@ -74,7 +74,7 @@ describe('foundations', () => {
   })
   it('steps through every architecture and answers every quiz', () => {
     for (const which of Object.keys(SOLUTIONS)) { let s = make(base(), 'solution', 'x', { which }); s = act(s, 'x', 'Show all steps').state; expect(at(s, 'x').d.step).toBe(SOLUTIONS[which].steps.length) }
-    for (const [which] of kindOf('comparison')!.fields![0].options!(base())) { let s = make(base(), 'comparison', 'x', { which }); for (let k = 0; k < 12; k++) { const f = kindOf('comparison')!.acts![0].fields!, options = f[0].options!(s, at(s, 'x')).map(o => o[0]); const right = options.filter(answer => String(act(s, 'x', 'Quiz me', { answer }).out).startsWith('Right')); expect(right.length, which + k).toBeGreaterThan(0); s = act(s, 'x', 'Quiz me', { answer: right[0] }).state } }
+    for (const [which] of kindOf('comparison')!.fields![0].options!(base())) { let s = make(base(), 'comparison', 'x', { which }); for (let k = 0; k < 12; k++) { const f = kindOf('comparison')!.acts![0].fields!, options = f[1].options!(s, at(s, 'x')).map(o => o[0]); const right = options.filter(answer => String(act(s, 'x', 'Quiz me', { answer }).out).startsWith('Right')); expect(right.length, which + k).toBeGreaterThan(0); s = act(s, 'x', 'Quiz me', { answer: right[0] }).state } }
   })
   it('loses RAID 0 but not RAID 1 with one bad disk', () => {
     let s = make(base(), 'raid', 'zero', { level: '0' }); s = make(s, 'raid', 'one', { level: '1' }); for (const n of ['zero', 'one']) s = act(s, n, 'Break one volume').state
