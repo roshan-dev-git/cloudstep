@@ -1,29 +1,41 @@
-import { act, allows, groupsOf, hash, log, must, need, newId, uniqueName, wholeNumber, type Instance, type State } from '../model'
+import { act, allows, groupsOf, hash, log, must, need, newId, parseCidr, uniqueName, wholeNumber, type Instance, type State } from '../model'
 import { launchInstances } from './compute'
-import { aclBlock, isPublic } from './network'
+import { aclBlock, isPublic, offices, tracePath } from './network'
 
 export interface Target { instanceId: string; since: number; /** When draining started. */ draining?: number }
-export interface TargetGroup { id: string; name: string; vpcId: string; protocol: 'HTTP' | 'TCP'; port: number; path: string; sticky: boolean; delay: number; targets: Target[] }
+export interface TargetGroup { id: string; name: string; vpcId: string; protocol: 'HTTP' | 'TCP' | 'UDP'; port: number; path: string; sticky: boolean; delay: number; targets: Target[]; /** Missing means instances. For the others, instanceId holds an IP address, a function ID or a load balancer ID. */ kind?: 'ip' | 'lambda' | 'alb' }
 /** An empty path or host matches anything. */
 export interface ListenerRule { id: string; path: string; host: string; groupId: string }
-export interface Listener { port: number; protocol: 'HTTP' | 'HTTPS' | 'TCP'; certificate?: string; /** Target group ID, or 'redirect' to send clients to HTTPS. */ action: string; rules: ListenerRule[] }
+export interface Listener { port: number; protocol: 'HTTP' | 'HTTPS' | 'TCP' | 'UDP' | 'TLS'; /** One or more domains, separated by commas. SNI picks the right one. */ certificate?: string; /** Cognito user pool that signs users in first. */ auth?: string; /** Target group ID, or 'redirect' to send clients to HTTPS. */ action: string; rules: ListenerRule[] }
 export interface LoadBalancer { id: string; name: string; type: 'application' | 'network'; scheme: 'internet-facing' | 'internal'; vpcId: string; subnetIds: string[]; groupId: string; crossZone: boolean; dns: string; state: 'provisioning' | 'active'; since: number; listeners: Listener[] }
 export interface LaunchTemplate { id: string; name: string; ami: string; type: string; groupId: string; web: boolean; userData?: string; key?: string; role?: string }
 export interface AutoScalingGroup {
   id: string; name: string; templateId: string; subnetIds: string[]; targetGroupId: string; min: number; max: number; desired: number
   health: 'EC2' | 'ELB'; /** Target average CPU, or 0 when there is no scaling policy. */ target: number
   /** Simulated demand. Each instance is at 100% CPU when it serves 100 requests per second. */ load: number
-  cooldownUntil: number; activity: string[]; deleting?: boolean
+  cooldownUntil: number; activity: string[]; deleting?: boolean; policies?: ScalingPolicy[]
+  /** Load over time, for predictive scaling. */ history?: { at: number; load: number }[]
+  /** Instance refresh: replaces everything launched before this time, one by one. */ refresh?: number
 }
+export interface ScalingPolicy {
+  id: string; name: string; type: 'step' | 'scheduled' | 'predictive'
+  /** Step scaling: add or remove instances by average CPU. */ steps?: { above?: number; below?: number; change: number }[]
+  /** Scheduled action. */ at?: number; daily?: boolean; min?: number; max?: number; desired?: number
+  /** Predictive scaling: CPU to plan for. */ target?: number
+}
+/** One practice day for predictive scaling. */
+export const DAY_MS = 120000, AHEAD_MS = 20000
 export const PROVISION_MS = 8000, HEALTH_MS = 6000, GRACE_MS = 25000, COOLDOWN_MS = 20000
 export const PATHS = ['/', '/health', '/index.html']
 
 // ---- Target groups ----
-export function createTargetGroup(s: State, input: Pick<TargetGroup, 'name' | 'vpcId' | 'protocol' | 'port' | 'path'>, now = Date.now()): State {
+export function createTargetGroup(s: State, input: Pick<TargetGroup, 'name' | 'vpcId' | 'protocol' | 'port' | 'path' | 'kind'>, now = Date.now()): State {
   uniqueName(input.name, s.targetGroups)
   must(s.vpcs, v => v.id === input.vpcId, 'Choose a VPC.')
   wholeNumber(input.port, 1, 65535, 'The port')
-  need(input.protocol === 'TCP' || input.path.startsWith('/'), 'The health check path must start with /.')
+  need(input.kind !== 'lambda' || input.protocol === 'HTTP', 'Lambda targets work only behind an Application Load Balancer, so choose HTTP.')
+  need(input.kind !== 'alb' || input.protocol === 'TCP', 'A load balancer as a target works only behind a Network Load Balancer, so choose TCP.')
+  need(input.protocol !== 'HTTP' || input.path.startsWith('/'), 'The health check path must start with /.')
   const group: TargetGroup = { ...input, id: newId('tg'), sticky: false, delay: 10, targets: [] }
   return log({ ...s, targetGroups: [...s.targetGroups, group] }, 'CreateTargetGroup ' + group.name, now)
 }
@@ -34,7 +46,15 @@ export function updateTargetGroup(s: State, id: string, change: Partial<Pick<Tar
   return log(inGroup(s, id, g => ({ ...g, ...change })), 'ModifyTargetGroup ' + id, now)
 }
 export function registerTarget(s: State, id: string, instanceId: string, now = Date.now()): State {
-  const g = must(s.targetGroups, x => x.id === id, 'Target group not found.'), i = must(s.instances, x => x.id === instanceId, 'Choose an instance.')
+  const g = must(s.targetGroups, x => x.id === id, 'Target group not found.')
+  if (g.kind) {
+    need(!g.targets.some(t => t.instanceId === instanceId && !t.draining), 'Already registered.')
+    if (g.kind === 'ip') need(parseCidr(instanceId + '/32') && /^(10|172\.(1[6-9]|2\d|3[01])|192\.168)\./.test(instanceId), 'Enter a private IPv4 address. Public addresses cannot be targets.')
+    if (g.kind === 'lambda') { must(s.items, x => x.id === instanceId && x.kind === 'function', 'Choose a Lambda function.'); need(!g.targets.length, 'A Lambda target group holds one function.') }
+    if (g.kind === 'alb') { const lb = must(s.loadBalancers, x => x.id === instanceId, 'Choose a load balancer.'); need(lb.type === 'application' && lb.vpcId === g.vpcId, 'Choose an Application Load Balancer in the same VPC.') }
+    return log(inGroup(s, id, x => ({ ...x, targets: [...x.targets.filter(t => t.instanceId !== instanceId), { instanceId, since: now }] })), `RegisterTargets ${g.name} ${instanceId}`, now)
+  }
+  const i = must(s.instances, x => x.id === instanceId, 'Choose an instance.')
   need(i.state !== 'terminated' && i.state !== 'shutting-down', 'This instance is terminated.')
   need(s.subnets.find(n => n.id === i.subnetId)?.vpcId === g.vpcId, 'InvalidTarget: the instance is in another VPC.')
   need(!g.targets.some(t => t.instanceId === instanceId && !t.draining), 'Already registered.')
@@ -52,13 +72,25 @@ export const balancersOf = (s: State, groupId: string) => s.loadBalancers.filter
 
 export interface Health { state: 'healthy' | 'unhealthy' | 'initial' | 'unused' | 'draining'; reason: string }
 export function targetHealth(s: State, g: TargetGroup, t: Target, now = Date.now()): Health {
-  const i = s.instances.find(x => x.id === t.instanceId), lb = balancersOf(s, g.id)[0]
+  const i = machineOf(s, g, t), lb = balancersOf(s, g.id)[0]
   if (t.draining) return { state: 'draining', reason: 'Finishing open requests' }
   if (!lb) return { state: 'unused', reason: 'No load balancer uses this target group' }
+  if (g.kind && !(g.kind === 'ip' && i)) { const bad = otherTarget(s, g, t); return now - t.since < HEALTH_MS || lb.state === 'provisioning' ? { state: 'initial', reason: 'Health checks in progress' } : bad ? { state: 'unhealthy', reason: bad } : { state: 'healthy', reason: '' } }
   if (!i || (i.state !== 'running' && i.state !== 'pending' && i.state !== 'rebooting')) return { state: 'unused', reason: 'The instance is not running' }
   if (lb.state === 'provisioning' || i.state === 'pending' || now - Math.max(t.since, i.since) < HEALTH_MS) return { state: 'initial', reason: 'Health checks in progress' }
   const failure = connect(s, g, lb, i)
   return failure ? { state: 'unhealthy', reason: failure.reason } : { state: 'healthy', reason: '' }
+}
+/** The instance behind a target. An IP target can also be an instance address. */
+export const machineOf = (s: State, g: TargetGroup, t: Target) => s.instances.find(x => (g.kind === 'ip' ? x.privateIp === t.instanceId && x.state !== 'terminated' && s.subnets.find(n => n.id === x.subnetId)?.vpcId === g.vpcId : x.id === t.instanceId))
+/** Problem with a target that is not an instance, or ''. */
+function otherTarget(s: State, g: TargetGroup, t: Target): string {
+  if (g.kind === 'lambda') return s.items.some(x => x.id === t.instanceId) ? '' : 'The function was deleted'
+  if (g.kind === 'alb') { const lb = s.loadBalancers.find(x => x.id === t.instanceId); return !lb ? 'The load balancer was deleted' : lb.listeners.some(l => l.port === g.port) ? '' : `The load balancer has no listener on port ${g.port}` }
+  const at = parseCidr(t.instanceId + '/32')!.start, office = offices(s).find(r => { const c = parseCidr(r)!; return c.start <= at && c.end >= at })
+  if (!office) return 'No server has this address'
+  const probe = s.instances.find(x => x.state === 'running' && s.subnets.find(n => n.id === x.subnetId)?.vpcId === g.vpcId)
+  return !probe || tracePath(s, probe.id, 'office:' + office, g.port).ok ? '' : 'Request timed out. The VPC has no working route to the office network'
 }
 function connect(s: State, g: TargetGroup, lb: LoadBalancer, i: Instance): { code: number; reason: string } | null {
   const fromBalancer = allows(s, groupsOf(i), g.port, { groupId: lb.groupId || undefined }) || lb.subnetIds.every(id => allows(s, groupsOf(i), g.port, { cidr: s.subnets.find(n => n.id === id)?.cidr }))
@@ -66,6 +98,7 @@ function connect(s: State, g: TargetGroup, lb: LoadBalancer, i: Instance): { cod
   const block = lb.subnetIds.map(id => aclBlock(s, id, i.subnetId, g.port)).find(Boolean)
   if (block) return { code: 504, reason: 'Request timed out. ' + block }
   if (i.impaired) return { code: 504, reason: 'Request timed out. The instance fails its status checks' }
+  if (g.protocol === 'UDP') return i.state === 'running' ? null : { code: 504, reason: 'The instance is not running' }
   if (i.state !== 'running' || !i.web || g.port !== 80) return { code: 502, reason: `Connection refused. Nothing listens on port ${g.port}` }
   if (g.protocol === 'HTTP' && !PATHS.includes(g.path)) return { code: 200, reason: `Health check to ${g.path} returned 404` }
   return null
@@ -88,22 +121,25 @@ export function createLoadBalancer(s: State, input: BalancerInput, now = Date.no
     id: newId('lb'), name: input.name, type: input.type, scheme: input.scheme, vpcId, subnetIds: input.subnetIds, groupId: alb ? input.groupId : '', crossZone: alb,
     dns: `${input.scheme === 'internal' ? 'internal-' : ''}${input.name.toLowerCase()}-${hash(input.name + now) % 1000000000}.ap-south-1.elb.amazonaws.com`, state: 'provisioning', since: now, listeners: [],
   }
-  return addListener(log({ ...s, loadBalancers: [...s.loadBalancers, lb] }, 'CreateLoadBalancer ' + lb.name, now), lb.id, { port: 80, protocol: alb ? 'HTTP' : 'TCP', action: input.targetGroupId }, now)
+  return addListener(log({ ...s, loadBalancers: [...s.loadBalancers, lb] }, 'CreateLoadBalancer ' + lb.name, now), lb.id, { port: 80, protocol: alb ? 'HTTP' : s.targetGroups.find(g => g.id === input.targetGroupId)?.protocol === 'UDP' ? 'UDP' : 'TCP', action: input.targetGroupId }, now)
 }
 const inBalancer = (s: State, id: string, next: (l: LoadBalancer) => LoadBalancer): State => ({ ...s, loadBalancers: s.loadBalancers.map(l => (l.id === id ? next(l) : l)) })
 function checkGroup(s: State, lb: LoadBalancer, groupId: string) {
   const g = must(s.targetGroups, x => x.id === groupId, 'Choose a target group.')
   need(g.vpcId === lb.vpcId, 'The target group must be in the same VPC.')
-  need((g.protocol === 'HTTP') === (lb.type === 'application'), lb.type === 'application' ? 'An Application Load Balancer needs an HTTP target group.' : 'A Network Load Balancer needs a TCP target group.')
+  need((g.protocol === 'HTTP') === (lb.type === 'application'), lb.type === 'application' ? 'An Application Load Balancer needs an HTTP target group.' : 'A Network Load Balancer needs a TCP or UDP target group.')
 }
+export const certificates = (l: { certificate?: string }) => (l.certificate ?? '').split(',').map(x => x.trim()).filter(Boolean)
 export function addListener(s: State, id: string, input: Omit<Listener, 'rules'>, now = Date.now()): State {
   const lb = must(s.loadBalancers, l => l.id === id, 'Load balancer not found.')
   wholeNumber(input.port, 1, 65535, 'The port')
   need(!lb.listeners.some(l => l.port === input.port), 'DuplicateListener: this port already has a listener.')
-  need(lb.type === 'network' ? input.protocol === 'TCP' : input.protocol !== 'TCP', lb.type === 'network' ? 'This simulator gives a Network Load Balancer TCP listeners only.' : 'An Application Load Balancer listens on HTTP or HTTPS.')
-  if (input.protocol === 'HTTPS') need(input.certificate && /^(\*\.)?([a-z0-9-]+\.)+[a-z]{2,}$/.test(input.certificate), 'An HTTPS listener needs a certificate, for example www.example.com.')
+  const layer4 = ['TCP', 'UDP', 'TLS'].includes(input.protocol)
+  need(lb.type === 'network' ? layer4 : !layer4, lb.type === 'network' ? 'A Network Load Balancer listens on TCP, UDP or TLS.' : 'An Application Load Balancer listens on HTTP or HTTPS.')
+  if (input.protocol === 'HTTPS' || input.protocol === 'TLS') need(certificates(input).length && certificates(input).every(x => /^(\*\.)?([a-z0-9-]+\.)+[a-z]{2,}$/.test(x)), `An ${input.protocol} listener needs a certificate, for example www.example.com. Separate several with commas.`)
+  if (input.auth) need(input.protocol === 'HTTPS', 'A listener can sign users in only over HTTPS.')
   if (input.action === 'redirect') need(input.protocol === 'HTTP', 'Only an HTTP listener can redirect to HTTPS.')
-  else checkGroup(s, lb, input.action)
+  else { checkGroup(s, lb, input.action); if (lb.type === 'network') need((s.targetGroups.find(g => g.id === input.action)!.protocol === 'UDP') === (input.protocol === 'UDP'), 'A UDP listener forwards to a UDP target group, and TCP or TLS to a TCP one.') }
   return log(inBalancer(s, id, l => ({ ...l, listeners: [...l.listeners, { ...input, rules: [] }] })), `CreateListener ${lb.name}:${input.port}`, now)
 }
 export function removeListener(s: State, id: string, port: number, now = Date.now()): State {
@@ -129,7 +165,7 @@ export function deleteLoadBalancer(s: State, id: string, now = Date.now()): Stat
 const glob = (pattern: string, text: string) => new RegExp('^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$').test(text)
 export interface Reply { status: string; ok: boolean; detail: string; group?: string; hits: Record<string, number> }
 /** Sends test requests from the internet and shows which instances answered. */
-export function sendRequests(s: State, id: string, req: { port: number; host: string; path: string; count: number; client: string }, now = Date.now()): Reply {
+export function sendRequests(s: State, id: string, req: { port: number; host: string; path: string; count: number; client: string; token?: string }, now = Date.now()): Reply {
   const lb = must(s.loadBalancers, l => l.id === id, 'Load balancer not found.')
   wholeNumber(req.count, 1, 1000, 'Requests')
   need(req.path.startsWith('/'), 'The path must start with /.')
@@ -141,7 +177,9 @@ export function sendRequests(s: State, id: string, req: { port: number; host: st
   if (lb.groupId && !allows(s, lb.groupId, req.port, { cidr: '0.0.0.0/0' })) return fail('Timed out', `The load balancer’s security group does not allow port ${req.port} from the internet.`)
   const listener = lb.listeners.find(l => l.port === req.port)
   if (!listener) return fail('Connection refused', `No listener on port ${req.port}.`)
-  if (listener.protocol === 'HTTPS' && !glob(listener.certificate!, req.host)) return fail('TLS error', `The certificate is for ${listener.certificate}, not ${req.host || 'an empty host name'}.`)
+  const shown = listener.protocol === 'HTTPS' ? certificates(listener).find(x => glob(x, req.host)) : ''
+  if (shown === undefined) return fail('TLS error', `The certificate is for ${listener.certificate}, not ${req.host || 'an empty host name'}.`)
+  if (listener.auth && !s.items.find(i => i.id === listener.auth)?.d.tokens.some((t: any) => t.token === req.token && t.until > now)) return { ...fail('302', 'Redirect to the Cognito sign-in page. Sign in to the user pool and send its token.'), ok: true }
   if (listener.action === 'redirect' && !listener.rules.length) return { ...fail('301', `Redirect to https://${req.host || lb.dns}${req.path}`), ok: true }
   const rule = listener.rules.find(r => (!r.path || glob(r.path, req.path)) && (!r.host || glob(r.host, req.host)))
   if (!rule && listener.action === 'redirect') return { ...fail('301', `Redirect to https://${req.host || lb.dns}${req.path}`), ok: true }
@@ -149,10 +187,10 @@ export function sendRequests(s: State, id: string, req: { port: number; host: st
   const usable = g.targets.filter(t => ['healthy', 'unhealthy'].includes(targetHealth(s, g, t, now).state))
   if (!usable.length) return fail(lb.type === 'network' ? 'Timed out' : '503', 'The target group has no targets ready to take traffic.', g.name)
   const healthy = usable.filter(t => targetHealth(s, g, t, now).state === 'healthy')
-  const azOf = (t: Target) => s.subnets.find(n => n.id === s.instances.find(i => i.id === t.instanceId)?.subnetId)?.az ?? ''
+  const azOf = (t: Target) => s.subnets.find(n => n.id === machineOf(s, g, t)?.subnetId)?.az ?? ''
   const zones = lb.subnetIds.map(x => s.subnets.find(n => n.id === x)?.az ?? '')
   // With no healthy target the load balancer fails open and tries them all.
-  let pool = (healthy.length ? healthy : usable).filter(t => zones.includes(azOf(t)))
+  let pool = (healthy.length ? healthy : usable).filter(t => !azOf(t) || zones.includes(azOf(t)))
   if (!pool.length) return fail(lb.type === 'network' ? 'Timed out' : '503', 'The targets are in Availability Zones that the load balancer does not cover.', g.name)
   if (g.sticky) pool = [pool[hash(req.client) % pool.length]]
   const hits: Record<string, number> = {}
@@ -160,15 +198,15 @@ export function sendRequests(s: State, id: string, req: { port: number; host: st
   if (lb.crossZone || g.sticky) spread(pool, req.count)
   else {
     // Each zone's node gets an equal share and only uses its own zone.
-    const nodes = zones.map(z => pool.filter(t => azOf(t) === z)).filter(x => x.length)
+    const nodes = zones.map(z => pool.filter(t => !azOf(t) || azOf(t) === z)).filter(x => x.length)
     nodes.forEach((x, k) => spread(x, Math.floor(req.count / nodes.length) + (k < req.count % nodes.length ? 1 : 0)))
   }
   if (!healthy.length) {
-    const problem = connect(s, g, lb, s.instances.find(i => i.id === pool[0].instanceId)!)!
+    const box = machineOf(s, g, pool[0]), problem = box ? connect(s, g, lb, box)! : { code: 502, reason: otherTarget(s, g, pool[0]) }
     if (problem.code !== 200) return { ...fail(lb.type === 'network' ? 'Timed out' : String(problem.code), `No healthy targets, so the load balancer tried them all. ${problem.reason}.`, g.name) }
     return { status: '200', ok: true, detail: 'No target passes its health check, so the load balancer sends traffic to all of them. Fix the health check path.', group: g.name, hits }
   }
-  return { status: lb.type === 'network' ? 'Connected' : '200', ok: true, detail: rule ? `Matched rule ${rule.host}${rule.path}` : 'Default action', group: g.name, hits }
+  return { status: lb.type === 'network' ? 'Connected' : '200', ok: true, detail: (rule ? `Matched rule ${rule.host}${rule.path}` : 'Default action') + (shown && certificates(listener).length > 1 ? `. SNI chose the certificate ${shown}` : ''), group: g.name, hits }
 }
 
 // ---- Auto Scaling ----
@@ -205,7 +243,23 @@ export function updateAsg(s: State, id: string, change: Partial<Pick<AutoScaling
   wholeNumber(a.target, 0, 90, 'Target CPU')
   wholeNumber(a.load, 0, 5000, 'Requests per second')
   need(a.health === 'EC2' || a.targetGroupId, 'ELB health checks need a target group.')
+  if (change.load !== undefined) a.history = [...(a.history ?? []), { at: now, load: change.load }].slice(-60)
   return log({ ...s, asgs: s.asgs.map(x => (x.id === id ? a : x)) }, 'UpdateAutoScalingGroup ' + a.name, now)
+}
+export function putScalingPolicy(s: State, id: string, input: Omit<ScalingPolicy, 'id'>, now = Date.now()): State {
+  const a = must(s.asgs, x => x.id === id, 'Auto Scaling group not found.')
+  need(input.name.trim() && !a.policies?.some(p => p.name === input.name), 'Enter a policy name that is not in use.')
+  if (input.type === 'step') need(input.steps?.length && input.steps.every(x => Number.isInteger(x.change) && x.change !== 0), 'Add at least one step with a change in capacity.')
+  if (input.type === 'scheduled') { need(input.at && input.at >= now, 'Choose a time in the future.'); checkSizes(input.min!, input.max!, input.desired!) }
+  if (input.type === 'predictive') wholeNumber(input.target ?? 0, 10, 90, 'Target CPU')
+  return log({ ...s, asgs: s.asgs.map(x => (x.id === id ? { ...x, policies: [...(x.policies ?? []), { ...input, id: newId('pol') }] } : x)) }, (input.type === 'scheduled' ? 'PutScheduledUpdateGroupAction ' : 'PutScalingPolicy ') + input.name, now)
+}
+export const removeScalingPolicy = (s: State, id: string, policy: string, now = Date.now()): State => log({ ...s, asgs: s.asgs.map(x => (x.id === id ? { ...x, policies: x.policies?.filter(p => p.id !== policy) } : x)) }, 'DeletePolicy ' + policy, now)
+export const startRefresh = (s: State, id: string, now = Date.now()): State => log({ ...s, asgs: s.asgs.map(x => (x.id === id ? { ...x, refresh: now } : x)) }, 'StartInstanceRefresh ' + id, now)
+/** The load expected shortly, from the same time one practice day ago. */
+export function forecast(a: AutoScalingGroup, now: number): number | undefined {
+  const then = now + AHEAD_MS - DAY_MS, before = (a.history ?? []).filter(h => h.at <= then)
+  return before.length ? before.at(-1)!.load : undefined
 }
 /** Terminates the group's instances, then removes the group. */
 export const deleteAsg = (s: State, id: string, now = Date.now()): State => log({ ...s, asgs: s.asgs.map(a => (a.id === id ? { ...a, deleting: true, min: 0, desired: 0 } : a)) }, 'DeleteAutoScalingGroup ' + id, now)
@@ -243,6 +297,27 @@ function stepAsg(state: State, asg: AutoScalingGroup, now: number): State {
       note(`Target tracking: average CPU is ${cpu}% with a target of ${a.target}%. Desired capacity ${a.desired} → ${next}`)
       a = { ...a, desired: next, cooldownUntil: now + COOLDOWN_MS }
     }
+  }
+
+  if (!a.deleting) for (const p of a.policies ?? []) {
+    if (p.type === 'scheduled' && now >= p.at!) {
+      note(`Scheduled action ${p.name}: minimum ${p.min}, desired ${p.desired}, maximum ${p.max}`)
+      a = { ...a, min: p.min!, max: p.max!, desired: p.desired!, policies: p.daily ? a.policies!.map(x => (x.id === p.id ? { ...x, at: p.at! + 86400000 } : x)) : a.policies!.filter(x => x.id !== p.id) }
+    }
+    const steady = now >= a.cooldownUntil && running.length > 0 && running.length === a.desired && all.length === a.desired
+    if (p.type === 'step' && steady) {
+      const cpu = averageCpu(s, a), up = p.steps!.filter(x => x.above !== undefined && cpu > x.above).sort((x, y) => y.above! - x.above!)[0], down = p.steps!.filter(x => x.below !== undefined && cpu < x.below).sort((x, y) => x.below! - y.below!)[0], step = up ?? down
+      const next = step ? Math.min(a.max, Math.max(a.min, a.desired + step.change)) : a.desired
+      if (next !== a.desired) { note(`Step scaling ${p.name}: average CPU is ${cpu}%, ${up ? 'above ' + up.above : 'below ' + down.below}%. Desired capacity ${a.desired} → ${next}`); a = { ...a, desired: next, cooldownUntil: now + COOLDOWN_MS } }
+    }
+    if (p.type === 'predictive') {
+      const load = forecast(a, now), next = load === undefined ? 0 : Math.min(a.max, Math.max(a.min, Math.ceil(load / p.target!)))
+      if (next > a.desired) { note(`Predictive scaling ${p.name}: ${load} requests per second expected soon. Desired capacity ${a.desired} → ${next}`); a = { ...a, desired: next, cooldownUntil: now + AHEAD_MS + COOLDOWN_MS } }
+    }
+  }
+  if (a.refresh && !a.deleting && running.length === a.desired && all.length === a.desired) {
+    const old = running.filter(i => i.since < a.refresh! && s.instances.includes(i))[0]
+    if (old) { note(`Instance refresh: replacing ${old.id}`); end(old.id) } else { note('Instance refresh finished'); a = { ...a, refresh: undefined } }
   }
 
   const azCount = (subnetId: string) => members(s, a).filter(i => i.subnetId === subnetId).length

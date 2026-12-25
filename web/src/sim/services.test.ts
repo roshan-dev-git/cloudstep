@@ -248,6 +248,24 @@ describe('auto scaling', () => {
     expect(s.asgs[0].desired).toBe(1)
     expect(lb.members(s, s.asgs[0])).toHaveLength(1)
   })
+  it('scales in steps, on a schedule and by forecast, and refreshes instances', () => {
+    let s = wait(fleet(), 0, 15000); const id = s.asgs[0].id
+    s = wait(lb.updateAsg(s, id, { target: 0, max: 6 }, 15000), 15000, 40000)
+    s = lb.putScalingPolicy(s, id, { name: 'steps', type: 'step', steps: [{ above: 60, change: 1 }, { above: 90, change: 3 }] }, 40000)
+    const had = s.asgs[0].desired
+    s = wait(lb.updateAsg(s, id, { load: 500 }, 40000), 40000, 42000)
+    expect(s.asgs[0].desired).toBe(had + 3)
+    s = lb.removeScalingPolicy(lb.updateAsg(s, id, { load: 0 }, 42000), id, s.asgs[0].policies![0].id, 42000)
+    s = wait(lb.putScalingPolicy(s, id, { name: 'night', type: 'scheduled', at: 60000, min: 1, desired: 1, max: 6 }, 42000), 42000, 80000)
+    expect(s.asgs[0]).toMatchObject({ desired: 1, policies: [] })
+    s = lb.putScalingPolicy(s, id, { name: 'learn', type: 'predictive', target: 50 }, 60000)
+    s = wait(lb.updateAsg(lb.updateAsg(s, id, { load: 200 }, 100000), id, { load: 0 }, 110000), 110000, 205000)
+    expect(s.asgs[0].activity.some(x => /Predictive scaling learn: 500/.test(x))).toBe(true)
+    const before = lb.members(s, s.asgs[0]).map(i => i.id)
+    s = wait(lb.startRefresh(s, id, 260000), 260000, 340000)
+    expect(lb.members(s, s.asgs[0]).some(i => before.includes(i.id))).toBe(false)
+    expect(s.asgs[0].refresh).toBeUndefined()
+  })
 })
 
 describe('RDS', () => {

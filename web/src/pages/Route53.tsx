@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { State } from '../model'
-import { CLIENTS, LOCATIONS, REGIONS, ROUTING, checkHealthy, createHealthCheck, createRecord, createZone, deleteHealthCheck, deleteRecord, deleteZone, editRecord, resolve, setEndpoint, type Answer, type RecordType, type Routing } from '../sim/dns'
+import { aliasTargets, setDnssec, CLIENTS, LOCATIONS, REGIONS, ROUTING, checkHealthy, createHealthCheck, createRecord, createZone, deleteHealthCheck, deleteRecord, deleteZone, editRecord, resolve, setEndpoint, type Answer, type RecordType, type Routing } from '../sim/dns'
 import { perform, run, useNow } from '../store'
 import { Check, Drawer, Field, Form, Note, Options, Panel, Status, Table, all, num, text } from '../ui'
 
@@ -29,16 +29,17 @@ function Zones({ state }: { state: State }) {
         <Table head={['Domain name', 'Type', 'Records', 'Zone ID', 'Actions']} empty="No hosted zones." rows={state.zones.map(x => ({ key: x.id, selected: x === z, onClick: () => setSelected(x.id), cells: [<button className="link">{x.name}</button>, x.isPrivate ? 'Private' : 'Public', state.records.filter(r => r.zoneId === x.id).length, x.id, <button onClick={e => { e.stopPropagation(); if (confirm(`Delete ${x.name}?`)) perform('Hosted zone deleted.', s => deleteZone(s, x.id), 'route53:DeleteHostedZone') }}>Delete</button>] }))} />
       </Panel>
       {z && <Panel title={`Records: ${z.name}`}>
+        {!z.isPrivate && <p>DNSSEC signing: <b>{z.dnssec ? 'On' : 'Off'}</b> <button onClick={() => perform(z.dnssec ? 'Signing is off.' : 'Signing is on. Add the DS record at the registrar to finish the chain of trust.', s => setDnssec(s, z.id, !z.dnssec), 'route53:EnableHostedZoneDNSSEC')}>{z.dnssec ? 'Turn off' : 'Turn on'}</button></p>}
         {z.isPrivate && <p>Answers only inside {z.vpcIds.map(id => state.vpcs.find(v => v.id === id)?.name ?? id).join(', ')}.</p>}
-        <Table head={['Record name', 'Type', 'Routing', 'Value', 'TTL', 'Health', 'Actions']} empty="" rows={records.map(r => ({ key: r.id, cells: [r.name, r.type, ROUTING[r.routing] + (r.key ? ' · ' + (r.routing === 'geolocation' ? LOCATIONS[r.key] : r.key) : ''), r.alias ? 'Alias to ' + (state.loadBalancers.find(l => l.id === r.alias)?.name ?? 'a deleted load balancer') : r.values.join(', '), r.alias ? '–' : r.ttl, r.healthCheckId ? <Status value={checkHealthy(state, r.healthCheckId) ? 'healthy' : 'unhealthy'} /> : '–',
+        <Table head={['Record name', 'Type', 'Routing', 'Value', 'TTL', 'Health', 'Actions']} empty="" rows={records.map(r => ({ key: r.id, cells: [r.name, r.type, ROUTING[r.routing] + (r.key ? ' · ' + (r.routing === 'geolocation' ? LOCATIONS[r.key] : r.key) : ''), r.alias ? 'Alias to ' + (state.loadBalancers.find(l => l.id === r.alias)?.name ?? aliasTargets(state).find(x => x[0] === r.alias)?.[1] ?? 'a deleted resource') : r.values.join(', '), r.alias ? '–' : r.ttl, r.healthCheckId ? <Status value={checkHealthy(state, r.healthCheckId) ? 'healthy' : 'unhealthy'} /> : '–',
           r.type === 'NS' ? '–' : <span className="row">{!r.alias && <button onClick={() => setEditing(r.id)}>Edit</button>}<button onClick={() => { if (confirm(`Delete ${r.name} ${r.type}?`)) perform('Record deleted.', s => deleteRecord(s, r.id), 'route53:ChangeResourceRecordSets') }}>Delete</button></span>] }))} />
         {edit && <div className="sub"><h3>Edit {edit.name} {edit.type}</h3><Form key={edit.id} submit="Save record" onSubmit={d => { const e = run(s => editRecord(s, edit.id, lines(d), num(d, 'ttl')), 'route53:ChangeResourceRecordSets'); if (!e) setEditing(''); return e }}><Field label="Value"><textarea name="values" rows={2} defaultValue={edit.values.join('\n')} /></Field><Field label="TTL (seconds)"><input name="ttl" type="number" defaultValue={edit.ttl} /></Field></Form></div>}
         <details open={records.length < 2}><summary>Create record</summary>
           <Form keep submit="Create record" onSubmit={d => run(s => createRecord(s, { zoneId: z.id, sub: text(d, 'sub'), type: text(d, 'type') as RecordType, values: lines(d), alias: alias ? text(d, 'alias') || 'none' : undefined, ttl: alias ? 0 : num(d, 'ttl'), routing, key: text(d, 'key'), healthCheckId: text(d, 'health') || undefined }), 'route53:ChangeResourceRecordSets')}>
             <Field label="Record name" hint={`Added before .${z.name}. Leave it empty for the zone apex.`}><input name="sub" placeholder="www" autoCapitalize="off" /></Field>
             <Field label="Record type"><Options name="type" items={['A', 'AAAA', 'CNAME', 'MX', 'TXT'].map(t => [t, t])} /></Field>
-            <label className="check"><input type="checkbox" checked={alias} onChange={e => setAlias(e.target.checked)} /> <span>Alias to a load balancer</span></label>
-            {alias ? <Field label="Load balancer"><Options name="alias" items={state.loadBalancers.map(l => [l.id, l.name])} /></Field> : <><Field label="Value" hint="One per line."><textarea name="values" rows={2} defaultValue="192.0.2.44" /></Field><Field label="TTL (seconds)"><input name="ttl" type="number" defaultValue="60" /></Field></>}
+            <label className="check"><input type="checkbox" checked={alias} onChange={e => setAlias(e.target.checked)} /> <span>Alias to an AWS resource</span></label>
+            {alias ? <Field label="Alias target" hint="Free, works at the zone apex, and follows the resource when its addresses change. An EC2 host name cannot be a target."><Options name="alias" items={[...state.loadBalancers.map((l): [string, string] => [l.id, 'Load balancer: ' + l.name]), ...aliasTargets(state)]} /></Field> : <><Field label="Value" hint="One per line."><textarea name="values" rows={2} defaultValue="192.0.2.44" /></Field><Field label="TTL (seconds)"><input name="ttl" type="number" defaultValue="60" /></Field></>}
             <Field label="Routing policy"><select value={routing} onChange={e => setRouting(e.target.value as Routing)}>{list(ROUTING).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></Field>
             <KeyField key={routing} routing={routing} />
             {routing !== 'simple' && <Field label="Health check"><Options name="health" none="None" items={state.healthChecks.map(h => [h.id, h.name])} /></Field>}
@@ -50,27 +51,27 @@ function Zones({ state }: { state: State }) {
           <fieldset><legend>VPCs for a private zone</legend>{state.vpcs.length ? state.vpcs.map(v => <Check key={v.id} name="vpc" value={v.id} label={v.name} />) : <p className="muted">No VPCs yet.</p>}</fieldset><br />
         </Form>
       </Drawer>
-      <Note>Geoproximity routing and Resolver endpoints are in <a href="#/resolver">Route 53 extras</a>. Domain registration and DNSSEC are not built. Aliases work with load balancers only.</Note>
+      <Note>Geoproximity routing and Resolver endpoints are in <a href="#/resolver">Route 53 extras</a>. Register a domain, or connect one from another registrar, in <a href="#/resolver/domain-name">Registered domains</a>.</Note>
     </>
   )
 }
 
 function Health({ state }: { state: State }) {
-  const [kind, setKind] = useState<'endpoint' | 'calculated'>('endpoint')
+  const [kind, setKind] = useState<'endpoint' | 'calculated' | 'alarm'>('endpoint')
   return (
     <>
       <h1>Health checks</h1>
       <Panel title={`Health checks (${state.healthChecks.length})`}>
-        <Table head={['Name', 'Monitors', 'Status', 'Actions']} empty="No health checks." rows={state.healthChecks.map(h => ({ key: h.id, cells: [h.name, h.kind === 'endpoint' ? h.target : `${h.threshold} of ${h.children.map(c => state.healthChecks.find(x => x.id === c)?.name).join(', ')}`, <Status value={checkHealthy(state, h.id) ? 'healthy' : 'unhealthy'} />,
+        <Table head={['Name', 'Monitors', 'Status', 'Actions']} empty="No health checks." rows={state.healthChecks.map(h => ({ key: h.id, cells: [h.name, h.kind === 'endpoint' ? h.target : h.kind === 'alarm' ? 'Alarm ' + (state.items.find(i => i.id === h.target)?.name ?? 'deleted') : `${h.threshold} of ${h.children.map(c => state.healthChecks.find(x => x.id === c)?.name).join(', ')}`, <Status value={checkHealthy(state, h.id) ? 'healthy' : 'unhealthy'} />,
           <span className="row">{h.kind === 'endpoint' && <button onClick={() => perform(h.up ? 'Endpoint is now failing.' : 'Endpoint has recovered.', s => setEndpoint(s, h.id, !h.up))}>{h.up ? 'Simulate failure' : 'Recover'}</button>}<button onClick={() => perform('Health check deleted.', s => deleteHealthCheck(s, h.id), 'route53:DeleteHealthCheck')}>Delete</button></span>] }))} />
       </Panel>
       <Panel title="Create health check">
         <Form keep submit="Create health check" onSubmit={d => run(s => createHealthCheck(s, { name: text(d, 'name'), kind, target: text(d, 'target'), children: all(d, 'child'), threshold: kind === 'calculated' ? num(d, 'threshold') : 0 }), 'route53:CreateHealthCheck')}>
-          <Field label="What to monitor"><select value={kind} onChange={e => setKind(e.target.value as typeof kind)}><option value="endpoint">Endpoint</option><option value="calculated">Status of other health checks</option></select></Field>
+          <Field label="What to monitor"><select value={kind} onChange={e => setKind(e.target.value as typeof kind)}><option value="endpoint">Endpoint</option><option value="calculated">Status of other health checks</option><option value="alarm">State of a CloudWatch alarm, for private resources</option></select></Field>
           <Field label="Name"><input name="name" defaultValue="web-primary" /></Field>
-          {kind === 'endpoint' ? <Field label="IP address or domain"><input name="target" defaultValue="192.0.2.44" /></Field> : <><fieldset><legend>Health checks to combine</legend>{state.healthChecks.map(h => <Check key={h.id} name="child" value={h.id} label={h.name} />)}</fieldset><br /><Field label="Healthy when at least this many pass"><input name="threshold" type="number" defaultValue="1" /></Field></>}
+          {kind === 'endpoint' ? <Field label="IP address or domain"><input name="target" defaultValue="192.0.2.44" /></Field> : kind === 'alarm' ? <Field label="CloudWatch alarm" hint="The checkers cannot reach a private address, so they watch an alarm instead."><Options name="target" items={state.items.filter(i => i.kind === 'alarm').map(i => [i.id, i.name])} /></Field> : <><fieldset><legend>Health checks to combine</legend>{state.healthChecks.map(h => <Check key={h.id} name="child" value={h.id} label={h.name} />)}</fieldset><br /><Field label="Healthy when at least this many pass"><input name="threshold" type="number" defaultValue="1" /></Field></>}
         </Form>
-        <Note>Status changes at once here. AWS checks every 30 seconds and needs 3 failures in a row. CloudWatch alarm checks are not built.</Note>
+        <Note>Status changes at once here. AWS checks every 30 seconds and needs 3 failures in a row.</Note>
       </Panel>
     </>
   )

@@ -1,27 +1,29 @@
 import { groupsOf, AZS, allows, hash, log, must, need, wholeNumber, type State } from '../model'
+import { evaluateRole } from './iam'
 import { aclBlock } from './network'
 
 export const ENGINES: Record<string, { port: number; replicas: boolean }> = {
-  MySQL: { port: 3306, replicas: true }, PostgreSQL: { port: 5432, replicas: true }, MariaDB: { port: 3306, replicas: true }, 'SQL Server': { port: 1433, replicas: false },
+  MySQL: { port: 3306, replicas: true }, PostgreSQL: { port: 5432, replicas: true }, MariaDB: { port: 3306, replicas: true }, 'SQL Server': { port: 1433, replicas: false }, Oracle: { port: 1521, replicas: true }, Db2: { port: 50000, replicas: false },
 }
 export const CLASSES = ['db.t3.micro', 'db.t3.medium', 'db.m6i.large', 'db.r6g.large']
 export interface Row { id: number; text: string; at: number; /** When the row was deleted. Kept so a restore can go back before it. */ removed?: number }
 export interface Database {
   id: string; engine: string; size: string; storage: number; maxStorage: number; used: number; multiAz: boolean; az: string; standbyAz: string
-  vpcId: string; groupId: string; isPublic: boolean; encrypted: boolean; backupDays: number; protect: boolean; replicaOf: string
+  vpcId: string; groupId: string; isPublic: boolean; encrypted: boolean; backupDays: number; protect: boolean; replicaOf: string; /** Another Region, for a cross-Region read replica. */ region?: string; /** Sign in with an IAM token instead of a password. */ iamAuth?: boolean
   state: 'creating' | 'available' | 'modifying' | 'rebooting' | 'stopping' | 'stopped' | 'starting' | 'deleting'; since: number; created: number
   rows: Row[]; endpoint: string
 }
 export interface DbSnapshot { id: string; databaseId: string; engine: string; storage: number; encrypted: boolean; state: 'creating' | 'available'; since: number; rows: Row[]; vpcId: string; groupId: string }
 export const DB_MS: Partial<Record<Database['state'], number>> = { creating: 12000, modifying: 8000, rebooting: 6000, stopping: 6000, starting: 6000, deleting: 6000 }
-export const LAG_MS = 5000
+export const LAG_MS = 5000, FAR_LAG_MS = 12000
+export const REPLICA_REGIONS = ['eu-central-1', 'us-east-1', 'ap-southeast-1']
 
 const NAME = /^[a-z](?!.*--)[a-z0-9-]{0,61}[a-z0-9]$/
 function checkId(s: State, id: string) {
   need(NAME.test(id), 'Use lowercase letters, digits and single hyphens, starting with a letter.')
   need(!s.databases.some(d => d.id === id), 'DBInstanceAlreadyExists: choose another identifier.')
 }
-const endpoint = (id: string) => `${id}.c${(hash(id) % 1e9).toString(36)}.ap-south-1.rds.amazonaws.com`
+const endpoint = (id: string, region = 'ap-south-1') => `${id}.c${(hash(id) % 1e9).toString(36)}.${region}.rds.amazonaws.com`
 const otherAz = (az: string) => AZS[(AZS.indexOf(az) + 1) % AZS.length]
 /** The rows a client sees at a moment in time. */
 export const rowsAt = (rows: Row[], at: number) => rows.filter(r => r.at <= at && !(r.removed !== undefined && r.removed <= at))
@@ -42,9 +44,9 @@ export function createDatabase(s: State, input: DbInput, now = Date.now()): Stat
   checkVpc(s, input.vpcId, input.groupId)
   return log(insert(s, input, [], now), 'CreateDBInstance ' + input.id, now)
 }
-function insert(s: State, input: DbInput, rows: Row[], now: number, replicaOf = '', az?: string): State {
+function insert(s: State, input: DbInput, rows: Row[], now: number, replicaOf = '', az?: string, region?: string): State {
   const zone = az ?? s.subnets.find(n => n.vpcId === input.vpcId)?.az ?? AZS[0]
-  const db: Database = { ...input, az: zone, standbyAz: input.multiAz ? otherAz(zone) : '', replicaOf, used: 1, state: 'creating', since: now, created: now, rows, endpoint: endpoint(input.id) }
+  const db: Database = { ...input, az: zone, standbyAz: input.multiAz ? otherAz(zone) : '', replicaOf, used: 1, state: 'creating', since: now, created: now, rows, endpoint: endpoint(input.id, region), region }
   return { ...s, databases: [...s.databases, db] }
 }
 const change = (s: State, id: string, next: (d: Database) => Database): State => ({ ...s, databases: s.databases.map(d => (d.id === id ? next(d) : d)) })
@@ -55,15 +57,16 @@ function available(s: State, id: string) {
   return d
 }
 
-export function modifyDatabase(s: State, id: string, input: Partial<Pick<Database, 'size' | 'storage' | 'maxStorage' | 'multiAz' | 'backupDays' | 'protect' | 'isPublic' | 'groupId'>>, now = Date.now()): State {
+export function modifyDatabase(s: State, id: string, input: Partial<Pick<Database, 'size' | 'storage' | 'maxStorage' | 'multiAz' | 'backupDays' | 'protect' | 'isPublic' | 'groupId' | 'iamAuth'>>, now = Date.now()): State {
   const old = available(s, id), d = { ...old, ...input }
   need(CLASSES.includes(d.size), 'Choose an instance class.')
   need(Number.isInteger(d.storage) && d.storage >= old.storage && d.storage <= 65536, 'Storage can only grow, up to 65536 GiB.')
   need(d.maxStorage === 0 || (Number.isInteger(d.maxStorage) && d.maxStorage > d.storage), 'The maximum storage threshold must be larger than the allocated storage.')
   wholeNumber(d.backupDays, 0, 35, 'Backup retention')
+  need(!d.iamAuth || /MySQL|MariaDB|PostgreSQL/.test(d.engine), 'IAM database authentication works with MySQL, MariaDB and PostgreSQL.')
   need(d.backupDays > 0 || !s.databases.some(x => x.replicaOf === id), 'Automated backups must stay on while the database has read replicas.')
   need(s.groups.some(g => g.id === d.groupId && g.vpcId === d.vpcId), 'Choose a security group in the same VPC.')
-  d.standbyAz = d.multiAz ? old.standbyAz || otherAz(old.az) : ''
+  d.standbyAz = d.multiAz ? old.standbyAz || (old.region ? old.region + 'b' : otherAz(old.az)) : ''
   // Only these changes take the instance out of "available" for a while.
   const slow = d.size !== old.size || d.storage !== old.storage || d.multiAz !== old.multiAz
   return log(change(s, id, () => ({ ...d, ...(slow ? { state: 'modifying' as const, since: now } : {}) })), 'ModifyDBInstance ' + id, now)
@@ -83,15 +86,17 @@ export function rebootDatabase(s: State, id: string, failover: boolean, now = Da
   need(!failover || d.multiAz, 'Reboot with failover needs a Multi-AZ database.')
   return log(change(s, id, x => ({ ...x, state: 'rebooting', since: now, ...(failover ? { az: x.standbyAz, standbyAz: x.az } : {}) })), 'RebootDBInstance ' + id + (failover ? ' with failover' : ''), now)
 }
+/** A name such as us-east-1 instead of a zone makes a cross-Region replica. */
 export function createReplica(s: State, sourceId: string, id: string, az: string, now = Date.now()): State {
   const d = available(s, sourceId)
   checkId(s, id)
   need(ENGINES[d.engine].replicas, `This simulator does not offer read replicas for ${d.engine}.`)
   need(d.backupDays > 0, 'Automated backups are not enabled for this database. Turn them on before you create a read replica.')
   need(!d.replicaOf, 'Create the replica from the primary database.')
-  need(AZS.includes(az), 'Choose an Availability Zone.')
+  const far = REPLICA_REGIONS.includes(az)
+  need(far || AZS.includes(az), 'Choose an Availability Zone or another Region.')
   need(s.databases.filter(x => x.replicaOf === sourceId).length < 15, 'A database can have up to 15 read replicas.')
-  return log(insert(s, { ...d, id, multiAz: false, backupDays: 0, protect: false }, [], now, sourceId, az), 'CreateDBInstanceReadReplica ' + id, now)
+  return log(insert(s, { ...d, id, multiAz: false, backupDays: 0, protect: false }, [], now, sourceId, far ? az + 'a' : az, far ? az : undefined), 'CreateDBInstanceReadReplica ' + id, now)
 }
 /** A promoted replica becomes an independent database and stops receiving changes. */
 export function promoteReplica(s: State, id: string, now = Date.now()): State {
@@ -112,7 +117,7 @@ export function deleteDatabase(s: State, id: string, finalSnapshot: string, now 
 /** Replicas show the primary's data as it was a few seconds ago, because replication is asynchronous. */
 export function visibleRows(s: State, d: Database, now = Date.now()): Row[] {
   const source = d.replicaOf ? s.databases.find(x => x.id === d.replicaOf) : undefined
-  return source ? rowsAt(source.rows, now - LAG_MS) : rowsAt(d.rows, now)
+  return source ? rowsAt(source.rows, now - (d.region ? FAR_LAG_MS : LAG_MS)) : rowsAt(d.rows, now)
 }
 export function insertRow(s: State, id: string, text: string, now = Date.now()): State {
   const d = available(s, id)
@@ -140,12 +145,20 @@ export function importData(s: State, id: string, gib: number, now = Date.now()):
 export function testConnection(s: State, id: string, instanceId: string): string {
   const d = get(s, id), i = must(s.instances, x => x.id === instanceId, 'Choose an instance.')
   need(d.state === 'available', `Could not connect: the database is ${d.state}.`)
+  need(!d.region, `Timed out: this replica is in ${d.region}. Connect from a VPC there, or connect the VPCs across Regions.`)
   need(i.state === 'running', 'Start the instance first.')
   need(s.subnets.find(n => n.id === i.subnetId)?.vpcId === d.vpcId, 'Timed out: the instance is in another VPC.')
   const port = ENGINES[d.engine].port
   need(allows(s, d.groupId, port, { cidr: i.privateIp + '/32', groupId: groupsOf(i) }), `Timed out: the database security group does not allow port ${port} from this instance. Add its security group as a source.`)
   const home = s.subnets.find(n => n.vpcId === d.vpcId && n.az === d.az), block = home && aclBlock(s, i.subnetId, home.id, port)
   need(!block, 'Timed out. ' + block)
+  if (d.iamAuth) {
+    const role = s.roles.find(r => r.name === i.role)
+    need(role, 'Access denied: IAM database authentication is on, and the instance has no role to ask for a token.')
+    const ok = evaluateRole(s, role!, 'rds-db:connect', `arn:aws:rds-db:ap-south-1:123456789012:dbuser:${d.id}/app`)
+    need(ok.allowed, `Access denied: the role ${role!.name} does not allow rds-db:connect. ${ok.reason}.`)
+    return `Connected to ${d.endpoint}:${port} over TLS with an IAM token that is valid for 15 minutes`
+  }
   return `Connected to ${d.endpoint}:${port}`
 }
 
