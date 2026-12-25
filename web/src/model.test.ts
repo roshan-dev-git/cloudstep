@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { act, createBucket, createSubnet, createVpc, deleteBucket, empty, launch, putObject, tick } from './model'
+import { act, createSubnet, createVpc, empty, launch, tick } from './model'
+import { createBucket, deleteBucket, putObject } from './sim/s3'
 import { createGroup, createPolicy, createUser, deleteGroup, deleteUser, evaluate, updateUser } from './sim/iam'
 
 const input = { name: 'web', type: 't3.micro', ami: 'Amazon Linux 2023', subnetId: '', allowSsh: true, allowHttp: true, count: 1 }

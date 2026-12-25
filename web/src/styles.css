@@ -78,3 +78,6 @@ progress{width:100%;height:10px;accent-color:#0972d3}.answer{display:flex;gap:10
   td .row{flex-wrap:wrap;justify-content:flex-end}td .bar i{max-width:60px}
   .line input,.shell article{font-size:16px}.shell{height:77dvh}.shell header{padding:6px}.shell header small{display:none}.shell header select{width:92px}.shell button,.shell select{font-size:13px;padding:5px 9px}.shell aside{position:absolute;right:0;top:0;bottom:0}
 }
+.good{color:#1d7a34}.path ol{padding-left:22px}.path li{margin:6px 0}.site{width:100%;height:260px;border:1px solid #d5dbdb;border-radius:10px;background:#fff}
+.path,.panel form+div[role=status],.panel form+form{margin-top:16px}main>p.row{align-items:center}
+@media(min-width:761px){th,td{overflow-wrap:break-word}td code{overflow-wrap:anywhere}}

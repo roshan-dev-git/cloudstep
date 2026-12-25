@@ -1,4 +1,5 @@
 import { AZS, allows, log, must, need, newId, wholeNumber, type State } from '../model'
+import { aclBlock } from './network'
 
 export type VolumeType = 'gp3' | 'gp2' | 'io2' | 'io1' | 'st1' | 'sc1'
 export interface Attachment { instanceId: string; device: string; deleteOnTermination: boolean }
@@ -167,6 +168,8 @@ export function mountFileSystem(s: State, id: string, instanceId: string, now = 
   const target = f.targets.find(t => { const n = s.subnets.find(x => x.id === t.subnetId); return n?.az === subnet?.az && n?.vpcId === subnet?.vpcId })
   need(target, `No mount target in ${subnet?.az} for this VPC. Create one first.`)
   need(allows(s, target!.groupId, 2049, { cidr: i.privateIp + '/32', groupId: i.groupId }), 'mount.nfs4: Connection timed out. The mount target’s security group must allow TCP 2049 from this instance.')
+  const block = aclBlock(s, i.subnetId, target!.subnetId, 2049)
+  need(!block, 'mount.nfs4: Connection timed out. ' + block)
   return log(inFs(s, id, x => ({ ...x, mounts: [...x.mounts, instanceId] })), `Mount ${id} on ${instanceId}`, now)
 }
 export const unmountFileSystem = (s: State, id: string, instanceId: string, now = Date.now()): State => log(inFs(s, id, x => ({ ...x, mounts: x.mounts.filter(m => m !== instanceId) })), `Unmount ${id} from ${instanceId}`, now)

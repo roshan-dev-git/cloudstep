@@ -1,15 +1,17 @@
 // Pure simulator logic: no React and no browser APIs, so it can be tested directly.
-// This file holds the shared state, networking, EC2 and S3. Other services live in ./sim.
+// This file holds the shared state, VPC basics, security groups and EC2. Other services live in ./sim.
 import type { AccessKey, IamGroup, IamUser, PasswordPolicy, Policy, Role, Session } from './sim/iam'
 import type { FileSystem, Image, Snapshot, Volume } from './sim/storage'
 import type { AutoScalingGroup, LaunchTemplate, LoadBalancer, TargetGroup } from './sim/balancing'
 import type { Database, DbSnapshot } from './sim/rds'
+import type { ElasticIp, Endpoint, FlowLog, InternetGateway, NatGateway, NetworkAcl, Peering, RouteTable } from './sim/network'
+import type { Bucket } from './sim/s3'
 import type { DnsRecord, HealthCheck, HostedZone } from './sim/dns'
 export type InstanceState = 'pending' | 'running' | 'stopping' | 'stopped' | 'rebooting' | 'shutting-down' | 'terminated'
 export type Action = 'start' | 'stop' | 'reboot' | 'terminate'
 export interface Rule { port: number; source: string }
 export interface Vpc { id: string; name: string; cidr: string }
-export interface Subnet { id: string; vpcId: string; name: string; cidr: string; az: string }
+export interface Subnet { id: string; vpcId: string; name: string; cidr: string; az: string; /** Gives new instances a public address. */ autoPublic?: boolean }
 export interface SecurityGroup { id: string; vpcId: string; name: string; rules: Rule[] }
 export interface Instance {
   id: string; name: string; type: string; ami: string; subnetId: string; groupId: string
@@ -17,12 +19,10 @@ export interface Instance {
   since: number; protect: boolean
   /** True when a web server answers on port 80. */
   web?: boolean; key?: string; asg?: string
+  /** False when the instance gets no automatic public address. */
+  autoPublic?: boolean
 }
 export interface KeyPair { id: string; name: string }
-export interface ObjectVersion { body: string; modified: number }
-/** Older versions are kept newest first. A deleted object in a versioned bucket keeps its versions behind a delete marker. */
-export interface S3Object { key: string; body: string; modified: number; versions?: ObjectVersion[]; deleted?: boolean }
-export interface Bucket { name: string; created: number; objects: S3Object[]; versioning?: boolean }
 export interface Shell { files: Record<string, string>; dirs: string[]; history: string[]; done: string[] }
 export interface State {
   vpcs: Vpc[]; subnets: Subnet[]; groups: SecurityGroup[]; instances: Instance[]; keyPairs: KeyPair[]; buckets: Bucket[]; events: string[]
@@ -30,6 +30,7 @@ export interface State {
   volumes: Volume[]; snapshots: Snapshot[]; images: Image[]; fileSystems: FileSystem[]; binDays: number
   loadBalancers: LoadBalancer[]; targetGroups: TargetGroup[]; templates: LaunchTemplate[]; asgs: AutoScalingGroup[]
   databases: Database[]; dbSnapshots: DbSnapshot[]
+  igws: InternetGateway[]; routeTables: RouteTable[]; eips: ElasticIp[]; nats: NatGateway[]; acls: NetworkAcl[]; peerings: Peering[]; endpoints: Endpoint[]; flowLogs: FlowLog[]
   zones: HostedZone[]; records: DnsRecord[]; healthChecks: HealthCheck[]
   shell: Shell
 }
@@ -49,6 +50,7 @@ export const empty = (): State => ({
   volumes: [], snapshots: [], images: [], fileSystems: [], binDays: 0,
   loadBalancers: [], targetGroups: [], templates: [], asgs: [],
   databases: [], dbSnapshots: [],
+  igws: [], routeTables: [], eips: [], nats: [], acls: [], peerings: [], endpoints: [], flowLogs: [],
   zones: [], records: [], healthChecks: [],
   shell: { files: {}, dirs: [SHELL_HOME], history: [], done: [] },
 })
@@ -63,7 +65,7 @@ export function parseCidr(text: string): { start: number; end: number; size: num
   const start = parts.reduce((n, p) => n * 256 + p, 0), size = 2 ** (32 - bits)
   return start % size ? null : { start, end: start + size - 1, size: bits }
 }
-const ip = (n: number) => [24, 16, 8, 0].map(s => Math.floor(n / 2 ** s) % 256).join('.')
+export const ipText = (n: number) => [24, 16, 8, 0].map(s => Math.floor(n / 2 ** s) % 256).join('.')
 
 export const need = (ok: unknown, message: string): void => { if (!ok) throw new Error(message) }
 /** Finds an item or throws, so callers never act on something that was deleted in another tab. */
@@ -82,12 +84,16 @@ export const hash = (text: string) => [...text].reduce((n, c) => (Math.imul(n, 3
 export const actor = (s: State) => (!s.session || s.session.kind === 'root' ? '' : ' · by ' + s.session.name)
 export const log = (s: State, text: string, now: number): State => ({ ...s, events: [new Date(now).toLocaleString() + ' · ' + text + actor(s), ...s.events].slice(0, 100) })
 
+export const mainTable = (vpcId: string): RouteTable => ({ id: newId('rtb'), vpcId, name: 'main', main: true, routes: [], subnetIds: [] })
+/** The default network ACL allows everything both ways. */
+export const defaultAcl = (vpcId: string): NetworkAcl => ({ id: newId('acl'), vpcId, name: 'default', isDefault: true, subnetIds: [], rules: [true, false].map(inbound => ({ number: 100, inbound, from: 0, to: 65535, cidr: '0.0.0.0/0', allow: true })) })
+/** A new VPC comes with a main route table and a default network ACL, but no way to the internet. */
 export function createVpc(s: State, name: string, cidr: string, now = Date.now()): State {
   const c = parseCidr(cidr)
   if (!name.trim()) throw new Error('Enter a name.')
   if (!c || c.size < 16 || c.size > 28) throw new Error('Use an aligned IPv4 range from /16 to /28, for example 10.0.0.0/16.')
   const vpc = { id: newId('vpc'), name: name.trim(), cidr }
-  return log({ ...s, vpcs: [...s.vpcs, vpc] }, 'CreateVpc ' + vpc.id, now)
+  return log({ ...s, vpcs: [...s.vpcs, vpc], routeTables: [...s.routeTables, mainTable(vpc.id)], acls: [...s.acls, defaultAcl(vpc.id)] }, 'CreateVpc ' + vpc.id, now)
 }
 
 export function createSubnet(s: State, vpcId: string, name: string, cidr: string, az: string, now = Date.now()): State {
@@ -122,7 +128,7 @@ export function removeRule(s: State, groupId: string, rule: Rule, now = Date.now
 }
 export function deleteSecurityGroup(s: State, groupId: string, now = Date.now()): State {
   const used = s.instances.some(i => i.groupId === groupId && i.state !== 'terminated') || s.loadBalancers.some(l => l.groupId === groupId) || s.databases.some(d => d.groupId === groupId)
-    || s.templates.some(t => t.groupId === groupId) || s.fileSystems.some(f => f.targets.some(t => t.groupId === groupId)) || s.groups.some(g => g.id !== groupId && g.rules.some(r => r.source === groupId))
+    || s.templates.some(t => t.groupId === groupId) || s.endpoints.some(e => e.groupId === groupId) || s.fileSystems.some(f => f.targets.some(t => t.groupId === groupId)) || s.groups.some(g => g.id !== groupId && g.rules.some(r => r.source === groupId))
   need(!used, 'DependencyViolation: another resource still uses this security group.')
   return log({ ...s, groups: s.groups.filter(g => g.id !== groupId) }, 'DeleteSecurityGroup ' + groupId, now)
 }
@@ -140,9 +146,9 @@ export function createKeyPair(s: State, name: string, now = Date.now()): State {
   return log({ ...s, keyPairs: [...s.keyPairs, { id: newId('key'), name }] }, 'CreateKeyPair ' + name, now)
 }
 
-export interface LaunchInput { name: string; type: string; ami: string; subnetId: string; allowSsh: boolean; allowHttp: boolean; count: number; groupId?: string; web?: boolean; key?: string; asg?: string }
+export interface LaunchInput { name: string; type: string; ami: string; subnetId: string; allowSsh: boolean; allowHttp: boolean; count: number; groupId?: string; web?: boolean; key?: string; asg?: string; /** Overrides the subnet's setting. */ autoPublic?: boolean }
 
-/** Launches instances. With no subnetId it also creates a default VPC and subnet. */
+/** Launches instances. With no subnetId it also creates a default VPC, which is public like the one in AWS. */
 export function launch(state: State, input: LaunchInput, now = Date.now()): State {
   let s = state
   if (!input.name.trim()) throw new Error('Enter a name.')
@@ -150,9 +156,12 @@ export function launch(state: State, input: LaunchInput, now = Date.now()): Stat
   let subnetId = input.subnetId
   if (!subnetId) {
     let vpc = s.vpcs.find(v => v.name === 'default')
-    if (!vpc) { s = createVpc(s, 'default', '172.31.0.0/16', now); vpc = s.vpcs[s.vpcs.length - 1] }
+    if (!vpc) { s = createVpc(s, 'default', '172.31.0.0/16', now); vpc = s.vpcs[s.vpcs.length - 1]
+      const vpcId = vpc.id, igw = { id: newId('igw'), name: 'default-igw', vpcId }
+      s = { ...s, igws: [...s.igws, igw], routeTables: s.routeTables.map(t => (t.vpcId === vpcId ? { ...t, routes: [{ dest: '0.0.0.0/0', target: igw.id }] } : t)) }
+    }
     let subnet = s.subnets.find(n => n.vpcId === vpc.id)
-    if (!subnet) { s = createSubnet(s, vpc.id, 'default-a', '172.31.0.0/20', AZS[0], now); subnet = s.subnets[s.subnets.length - 1] }
+    if (!subnet) { s = createSubnet(s, vpc.id, 'default-a', '172.31.0.0/20', AZS[0], now); subnet = { ...s.subnets[s.subnets.length - 1], autoPublic: true }; s = { ...s, subnets: [...s.subnets.slice(0, -1), subnet] } }
     subnetId = subnet.id
   }
   const subnet = s.subnets.find(n => n.id === subnetId)
@@ -160,7 +169,7 @@ export function launch(state: State, input: LaunchInput, now = Date.now()): Stat
   const range = parseCidr(subnet.cidr)!
   const used = new Set(s.instances.filter(i => i.subnetId === subnetId && i.state !== 'terminated').map(i => i.privateIp))
   const free: string[] = []
-  for (let n = range.start + 4; n < range.end && free.length < input.count; n++) if (!used.has(ip(n))) free.push(ip(n))
+  for (let n = range.start + 4; n < range.end && free.length < input.count; n++) if (!used.has(ipText(n))) free.push(ipText(n))
   if (free.length < input.count) throw new Error('Not enough free addresses in this subnet.')
   const rules: Rule[] = [...(input.allowSsh ? [{ port: 22, source: '203.0.113.10/32' }] : []), ...(input.allowHttp ? [{ port: 80, source: '0.0.0.0/0' }] : [])]
   if (input.groupId) need(s.groups.some(g => g.id === input.groupId && g.vpcId === subnet.vpcId), 'The security group and subnet must be in the same VPC.')
@@ -176,7 +185,7 @@ export function launch(state: State, input: LaunchInput, now = Date.now()): Stat
   const made: Instance[] = free.map((privateIp, n) => ({
     id: newId('i'), name: input.name.trim() + (input.count > 1 ? '-' + (n + 1) : ''), type: input.type, ami: input.ami,
     subnetId, groupId, state: 'pending', privateIp, since: now, protect: false,
-    web: input.web || custom?.web, key: input.key, asg: input.asg,
+    web: input.web || custom?.web, key: input.key, asg: input.asg, autoPublic: input.autoPublic ?? !!subnet.autoPublic,
   }))
   const roots: Volume[] = made.map(i => ({
     id: newId('vol'), name: i.name + '-root', az: subnet.az, type: 'gp3', size: source?.size ?? (input.ami.startsWith('Windows') ? 30 : 8), iops: 3000, encrypted: !!source?.encrypted, multiAttach: false,
@@ -194,7 +203,7 @@ export function act(s: State, id: string, action: Action, now = Date.now()): Sta
   if (!target) throw new Error('Instance not found.')
   if (!canDo(target, action)) throw new Error(`Cannot ${action} an instance that is ${target.state}.`)
   if (action === 'terminate' && target.protect) throw new Error('Turn off termination protection first.')
-  const next: Instance = { ...target, state: NEXT[action], since: now, publicIp: action === 'reboot' ? target.publicIp : undefined }
+  const next: Instance = { ...target, state: NEXT[action], since: now, publicIp: action === 'reboot' || (action === 'stop' && s.eips.some(e => e.usedBy === id)) ? target.publicIp : undefined }
   return log({ ...s, instances: s.instances.map(i => (i.id === id ? next : i)) }, action + ' ' + id, now)
 }
 
@@ -208,7 +217,8 @@ export function tick(s: State, now = Date.now()): State {
     changed = true
     const state: InstanceState = i.state === 'stopping' ? 'stopped' : i.state === 'shutting-down' ? 'terminated' : 'running'
     // 198.51.100.0/24 is reserved for documentation, so it never points at a real host.
-    const publicIp = state === 'running' ? i.publicIp ?? '198.51.100.' + (1 + (parseInt(i.id.slice(-4), 16) % 250)) : undefined
+    const elastic = s.eips.find(e => e.usedBy === i.id)?.address
+    const publicIp = state === 'terminated' ? undefined : elastic ?? (state !== 'running' ? undefined : i.publicIp ?? (i.autoPublic === false ? undefined : '198.51.100.' + (1 + (parseInt(i.id.slice(-4), 16) % 250))))
     return [{ ...i, state, since: now, publicIp }]
   })
   if (!changed) return s
@@ -222,44 +232,6 @@ export function tick(s: State, now = Date.now()): State {
   })
   const targetGroups = s.targetGroups.map(g => (g.targets.some(t => gone.has(t.instanceId)) ? { ...g, targets: g.targets.filter(t => !gone.has(t.instanceId)) } : g))
   const fileSystems = s.fileSystems.map(f => (f.mounts.some(m => gone.has(m)) ? { ...f, mounts: f.mounts.filter(m => !gone.has(m)) } : f))
-  return { ...s, instances, volumes, targetGroups, fileSystems }
-}
-
-export function createBucket(s: State, name: string, now = Date.now()): State {
-  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(name)) throw new Error('Use 3 to 63 lowercase letters, digits or hyphens.')
-  if (s.buckets.some(b => b.name === name)) throw new Error('A bucket with this name already exists.')
-  return log({ ...s, buckets: [...s.buckets, { name, created: now, objects: [] }] }, 'CreateBucket ' + name, now)
-}
-const inBucket = (s: State, name: string, change: (b: Bucket) => Bucket): State => {
-  must(s.buckets, b => b.name === name, 'NoSuchBucket: ' + name)
-  return { ...s, buckets: s.buckets.map(b => (b.name === name ? change(b) : b)) }
-}
-export function putObject(s: State, bucket: string, key: string, body: string, now = Date.now()): State {
-  if (!key.trim()) throw new Error('Enter an object key.')
-  if (body.length > 100000) throw new Error('Keep objects under 100 KB.')
-  return log(inBucket(s, bucket, b => {
-    const old = b.objects.find(o => o.key === key)
-    const versions = b.versioning && old ? [...(old.deleted ? [] : [{ body: old.body, modified: old.modified }]), ...(old.versions ?? [])] : old?.versions
-    return { ...b, objects: [...b.objects.filter(o => o.key !== key), { key, body, modified: now, versions }] }
-  }), 'PutObject ' + bucket + '/' + key, now)
-}
-/** Versioned buckets keep the data behind a delete marker. Other buckets remove it. */
-export function deleteObject(s: State, bucket: string, key: string, now = Date.now()): State {
-  return log(inBucket(s, bucket, b => ({ ...b, objects: b.objects.flatMap(o => (o.key !== key ? [o] : b.versioning ? [{ ...o, deleted: true, versions: [{ body: o.body, modified: o.modified }, ...(o.versions ?? [])] }] : [])) })), 'DeleteObject ' + bucket + '/' + key, now)
-}
-/** Makes an older version current. Restoring a deleted object removes its delete marker. */
-export function restoreVersion(s: State, bucket: string, key: string, index: number, now = Date.now()): State {
-  const version = s.buckets.find(b => b.name === bucket)?.objects.find(o => o.key === key)?.versions?.[index]
-  if (!version) throw new Error('Version not found.')
-  return putObject(s, bucket, key, version.body, now)
-}
-export function purgeObject(s: State, bucket: string, key: string, now = Date.now()): State {
-  return log(inBucket(s, bucket, b => ({ ...b, objects: b.objects.filter(o => o.key !== key) })), 'DeleteObjectVersion ' + bucket + '/' + key, now)
-}
-export function setVersioning(s: State, bucket: string, versioning: boolean, now = Date.now()): State {
-  return log(inBucket(s, bucket, b => ({ ...b, versioning })), 'PutBucketVersioning ' + bucket, now)
-}
-export function deleteBucket(s: State, name: string, now = Date.now()): State {
-  if (s.buckets.find(b => b.name === name)?.objects.length) throw new Error('Empty the bucket first, including deleted objects that still have versions.')
-  return log({ ...s, buckets: s.buckets.filter(b => b.name !== name) }, 'DeleteBucket ' + name, now)
+  const eips = s.eips.map(e => (gone.has(e.usedBy) ? { ...e, usedBy: '' } : e))
+  return { ...s, instances, volumes, targetGroups, fileSystems, eips }
 }

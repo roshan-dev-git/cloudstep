@@ -4,7 +4,7 @@ export const SERVICES: Service[] = [
   { key: 's3', name: 'S3', group: 'Storage', about: 'Scalable storage in the cloud', action: 's3:ListAllMyBuckets', pages: [['', 'Buckets']] },
   { key: 'efs', name: 'EFS', group: 'Storage', about: 'Managed file storage for EC2', action: 'elasticfilesystem:DescribeFileSystems', pages: [['', 'File systems']] },
   { key: 'rds', name: 'RDS', group: 'Database', about: 'Managed relational database service', action: 'rds:DescribeDBInstances', pages: [['', 'Databases'], ['create', 'Create database'], ['snapshots', 'Snapshots']] },
-  { key: 'vpc', name: 'VPC', group: 'Networking', about: 'Isolated cloud resources', action: 'ec2:DescribeVpcs', pages: [['', 'VPCs and subnets']] },
+  { key: 'vpc', name: 'VPC', group: 'Networking', about: 'Isolated cloud resources', action: 'ec2:DescribeVpcs', pages: [['', 'Your VPCs'], ['subnets', 'Subnets'], ['route-tables', 'Route tables'], ['internet-gateways', 'Internet gateways'], ['nat-gateways', 'NAT gateways'], ['elastic-ips', 'Elastic IPs'], ['network-acls', 'Network ACLs'], ['peering', 'Peering connections'], ['endpoints', 'Endpoints'], ['reachability', 'Reachability and flow logs']] },
   { key: 'route53', name: 'Route 53', group: 'Networking', about: 'Scalable DNS and domain names', action: 'route53:ListHostedZones', pages: [['', 'Hosted zones'], ['health', 'Health checks'], ['test', 'Test DNS answers']] },
   { key: 'iam', name: 'IAM', group: 'Security', about: 'Manage access to AWS resources', action: 'iam:ListUsers', pages: [['', 'Users'], ['groups', 'User groups'], ['roles', 'Roles'], ['policies', 'Policies'], ['simulator', 'Policy simulator'], ['account', 'Account settings'], ['report', 'Credential report']] },
 ]

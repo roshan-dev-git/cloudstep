@@ -37,7 +37,7 @@ function screen(state: State, page: string, arg = ''): ReactNode {
   }
   if (page === 's3') return <S3 key={arg} state={state} bucket={arg} />
   if (page === 'efs') return <Efs state={state} />
-  if (page === 'vpc') return <Vpc state={state} />
+  if (page === 'vpc') return <Vpc key={arg} state={state} page={arg} />
   if (page === 'rds') return <Rds key={arg} state={state} page={arg} />
   if (page === 'route53') return <Route53 key={arg} state={state} page={arg} />
   if (page === 'iam') return <Iam key={arg} state={state} page={arg} />

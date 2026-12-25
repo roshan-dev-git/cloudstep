@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { CHECKS_MS, INSTANCE_STORE, act, canDo, type Action, type Instance, type State } from '../model'
 import { setWebServer } from '../sim/balancing'
+import { isPublic, tableOf } from '../sim/network'
 import { perform as change, useNow } from '../store'
 import { Facts, Panel, Status, Table, Tabs, go } from '../ui'
 
@@ -63,7 +64,7 @@ export default function Ec2({ state }: { state: State }) {
             : <p className="muted">No data while the instance is not running.</p>)}
           {tab === 'Security' && <><Facts items={[['Security group', group && `${group.name} (${group.id})`]]} />
             <Table head={['Protocol', 'Port', 'Source']} empty="No inbound rules." rows={(group?.rules ?? []).map(r => ({ key: r.port + r.source, cells: ['TCP', r.port, r.source] }))} /></>}
-          {tab === 'Networking' && <Facts items={[['VPC', vpc && `${vpc.name} · ${vpc.cidr}`], ['Subnet', subnet && `${subnet.name} · ${subnet.cidr}`], ['Availability Zone', subnet?.az]]} />}
+          {tab === 'Networking' && <Facts items={[['VPC', vpc && `${vpc.name} · ${vpc.cidr}`], ['Subnet', subnet && `${subnet.name} · ${subnet.cidr}`], ['Availability Zone', subnet?.az], ['Subnet type', subnet && (isPublic(state, subnet.id) ? 'Public' : 'Private')], ['Route table', subnet && tableOf(state, subnet.id)?.name], ['Elastic IP', state.eips.find(e => e.usedBy === item.id)?.address]]} />}
         </Panel>
       )}
     </>

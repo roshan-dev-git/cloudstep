@@ -1,4 +1,5 @@
 import { act, allows, hash, launch, log, must, need, newId, uniqueName, wholeNumber, type Instance, type State } from '../model'
+import { aclBlock, isPublic } from './network'
 
 export interface Target { instanceId: string; since: number; /** When draining started. */ draining?: number }
 export interface TargetGroup { id: string; name: string; vpcId: string; protocol: 'HTTP' | 'TCP'; port: number; path: string; sticky: boolean; delay: number; targets: Target[] }
@@ -61,6 +62,8 @@ export function targetHealth(s: State, g: TargetGroup, t: Target, now = Date.now
 function connect(s: State, g: TargetGroup, lb: LoadBalancer, i: Instance): { code: number; reason: string } | null {
   const fromBalancer = allows(s, i.groupId, g.port, { groupId: lb.groupId || undefined }) || lb.subnetIds.every(id => allows(s, i.groupId, g.port, { cidr: s.subnets.find(n => n.id === id)?.cidr }))
   if (!fromBalancer) return { code: 504, reason: `Request timed out. The instance’s security group does not allow port ${g.port} from the load balancer` }
+  const block = lb.subnetIds.map(id => aclBlock(s, id, i.subnetId, g.port)).find(Boolean)
+  if (block) return { code: 504, reason: 'Request timed out. ' + block }
   if (i.state !== 'running' || !i.web || g.port !== 80) return { code: 502, reason: `Connection refused. Nothing listens on port ${g.port}` }
   if (g.protocol === 'HTTP' && !PATHS.includes(g.path)) return { code: 200, reason: `Health check to ${g.path} returned 404` }
   return null
@@ -77,6 +80,7 @@ export function createLoadBalancer(s: State, input: BalancerInput, now = Date.no
   need(new Set(subnets.map(n => n.az)).size === subnets.length, 'Choose one subnet per Availability Zone.')
   need(!alb || subnets.length >= 2, 'An Application Load Balancer needs subnets in at least two Availability Zones.')
   const vpcId = subnets[0].vpcId
+  need(input.scheme === 'internal' || s.igws.some(g => g.vpcId === vpcId), 'InvalidSubnet: the VPC has no internet gateway. Attach one, or create an internal load balancer.')
   if (alb) need(s.groups.some(g => g.id === input.groupId && g.vpcId === vpcId), 'Choose a security group in the same VPC.')
   const lb: LoadBalancer = {
     id: newId('lb'), name: input.name, type: input.type, scheme: input.scheme, vpcId, subnetIds: input.subnetIds, groupId: alb ? input.groupId : '', crossZone: alb,
@@ -130,6 +134,8 @@ export function sendRequests(s: State, id: string, req: { port: number; host: st
   const fail = (status: string, detail: string, group?: string): Reply => ({ status, ok: false, detail, group, hits: {} })
   if (lb.state !== 'active') return fail('No answer', 'The load balancer is still provisioning.')
   if (lb.scheme === 'internal') return fail('Timed out', 'An internal load balancer cannot be reached from the internet.')
+  const hidden = lb.subnetIds.find(x => !isPublic(s, x))
+  if (hidden) return fail('Timed out', `Subnet ${s.subnets.find(n => n.id === hidden)?.name} has no working route to an internet gateway. Visitors sent to the load balancer node there get no answer. Use public subnets.`)
   if (lb.groupId && !allows(s, lb.groupId, req.port, { cidr: '0.0.0.0/0' })) return fail('Timed out', `The load balancer’s security group does not allow port ${req.port} from the internet.`)
   const listener = lb.listeners.find(l => l.port === req.port)
   if (!listener) return fail('Connection refused', `No listener on port ${req.port}.`)

@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { empty, type State } from './model'
 import { authorize, decide } from './sim/iam'
+import { upgrade } from './sim/network'
 import { tickAll } from './sim/tick'
 
 const KEY = 'cloudstep-web-v1'
@@ -14,7 +15,7 @@ export function createStore<T>(initial: T, onSet?: (value: T) => void) {
 }
 
 function load(): State {
-  try { return { ...empty(), ...JSON.parse(localStorage.getItem(KEY) ?? '{}') } } catch { return empty() }
+  try { return upgrade({ ...empty(), ...JSON.parse(localStorage.getItem(KEY) ?? '{}') }) } catch { return empty() }
 }
 let persist = true
 const cloud = createStore<State>(load(), s => {

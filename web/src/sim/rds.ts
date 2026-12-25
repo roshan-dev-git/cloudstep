@@ -1,4 +1,5 @@
 import { AZS, allows, hash, log, must, need, wholeNumber, type State } from '../model'
+import { aclBlock } from './network'
 
 export const ENGINES: Record<string, { port: number; replicas: boolean }> = {
   MySQL: { port: 3306, replicas: true }, PostgreSQL: { port: 5432, replicas: true }, MariaDB: { port: 3306, replicas: true }, 'SQL Server': { port: 1433, replicas: false },
@@ -143,6 +144,8 @@ export function testConnection(s: State, id: string, instanceId: string): string
   need(s.subnets.find(n => n.id === i.subnetId)?.vpcId === d.vpcId, 'Timed out: the instance is in another VPC.')
   const port = ENGINES[d.engine].port
   need(allows(s, d.groupId, port, { cidr: i.privateIp + '/32', groupId: i.groupId }), `Timed out: the database security group does not allow port ${port} from this instance. Add its security group as a source.`)
+  const home = s.subnets.find(n => n.vpcId === d.vpcId && n.az === d.az), block = home && aclBlock(s, i.subnetId, home.id, port)
+  need(!block, 'Timed out. ' + block)
   return `Connected to ${d.endpoint}:${port}`
 }
 

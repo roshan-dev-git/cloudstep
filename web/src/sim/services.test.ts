@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { act, addRule, createSecurityGroup, createSubnet, createVpc, empty, launch, tick, type State } from '../model'
 import { tickAll } from './tick'
+import * as net from './network'
 import * as iam from './iam'
 import * as st from './storage'
 import * as lb from './balancing'
@@ -17,6 +18,8 @@ function network(): State {
   const id = s.vpcs[0].id
   s = createSubnet(s, id, 'a', '10.0.1.0/24', 'ap-south-1a', 0)
   s = createSubnet(s, id, 'b', '10.0.2.0/24', 'ap-south-1b', 0)
+  s = net.createInternetGateway(s, 'igw', 0)
+  s = net.addRoute(net.attachInternetGateway(s, s.igws[0].id, id, 0), s.routeTables[0].id, '0.0.0.0/0', s.igws[0].id, 0)
   s = createSecurityGroup(s, id, 'lb', 0)
   s = createSecurityGroup(s, id, 'web', 0)
   return s

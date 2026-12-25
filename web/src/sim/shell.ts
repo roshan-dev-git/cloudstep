@@ -1,8 +1,10 @@
 // CloudShell engine, moved from cloudshell.js. It only runs the simulated commands listed here.
 // Nothing executes on a computer and nothing contacts AWS.
-import { AMIS, AZS, SHELL_HOME, TYPES, act, addRule, createBucket, createKeyPair, createSecurityGroup, createSubnet, createVpc, deleteBucket, deleteObject, launch, must, need, putObject, setVersioning, type Instance, type SecurityGroup, type Shell, type State, type Subnet, type Vpc } from '../model'
+import { AMIS, AZS, SHELL_HOME, TYPES, act, addRule, createKeyPair, createSecurityGroup, createSubnet, createVpc, launch, must, need, type Instance, type SecurityGroup, type Shell, type State, type Subnet, type Vpc } from '../model'
 import { arnOf, authorize, createAccessKey, createUser, deleteAccessKey, deleteUser, keyIdentity, roleArn, setKeyActive, updateUser, userArn, ACCOUNT, policies, type Session } from './iam'
 import { attachVolume, createSnapshot, createVolume, deleteSnapshot, deleteVolume, detachVolume, type VolumeType } from './storage'
+import * as net from './network'
+import { classOf, createBucket, deleteBucket, deleteObject, isArchived, presign, putObject, readObject, restoreObject, setBlockPublic, setBucketPolicy, setVersioning, setWebsite, type StorageClass } from './s3'
 import { targetHealth, updateAsg, members } from './balancing'
 import { createDbSnapshot, rebootDatabase, startDatabase, stopDatabase } from './rds'
 
@@ -20,6 +22,8 @@ export const prompt = (t: Term) => t.cwd.replace(SHELL_HOME, '~') + ' $'
 export const LABS: Record<string, string[]> = {
   'Store a file in S3': ['aws sts get-caller-identity', 'export BUCKET=cloudstep-practice-42', 'aws s3 mb s3://$BUCKET', 'echo "hello from CloudShell" > hello.txt', 'aws s3 cp hello.txt s3://$BUCKET/hello.txt', 'aws s3 ls s3://$BUCKET', 'aws s3 cp s3://$BUCKET/hello.txt -'],
   'Build a network': ['aws ec2 create-vpc --cidr-block 10.45.0.0/16', 'export VPC=$(aws ec2 describe-vpcs --query "Vpcs[-1].VpcId" --output text)', 'aws ec2 create-subnet --vpc-id $VPC --cidr-block 10.45.1.0/24', 'aws ec2 create-security-group --group-name web --description web --vpc-id $VPC', 'aws ec2 describe-subnets --output table'],
+  'Make a subnet public': ['export VPC=$(aws ec2 describe-vpcs --query "Vpcs[-1].VpcId" --output text)', 'aws ec2 create-internet-gateway', 'export IGW=$(aws ec2 describe-internet-gateways --query "InternetGateways[-1].InternetGatewayId" --output text)', 'aws ec2 attach-internet-gateway --internet-gateway-id $IGW --vpc-id $VPC', 'aws ec2 create-route-table --vpc-id $VPC', 'export RTB=$(aws ec2 describe-route-tables --query "RouteTables[-1].RouteTableId" --output text)', 'aws ec2 create-route --route-table-id $RTB --destination-cidr-block 0.0.0.0/0 --gateway-id $IGW', 'export SUBNET=$(aws ec2 describe-subnets --query "Subnets[-1].SubnetId" --output text)', 'aws ec2 associate-route-table --route-table-id $RTB --subnet-id $SUBNET', 'aws ec2 modify-subnet-attribute --subnet-id $SUBNET --map-public-ip-on-launch', 'aws ec2 describe-route-tables --output table'],
+  'Host a static website': ['aws s3 mb s3://cloudstep-site-42', 'echo "<h1>Hello from S3</h1>" > index.html', 'aws s3 cp index.html s3://cloudstep-site-42/index.html', 'aws s3 website s3://cloudstep-site-42 --index-document index.html', 'aws s3api put-public-access-block --bucket cloudstep-site-42 --public-access-block-configuration BlockPublicAcls=false,IgnorePublicAcls=false,BlockPublicPolicy=false,RestrictPublicBuckets=false', `echo '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::cloudstep-site-42/*"}]}' > policy.json`, 'aws s3api put-bucket-policy --bucket cloudstep-site-42 --policy file://policy.json', 'aws s3api get-bucket-website --bucket cloudstep-site-42', 'aws s3 presign s3://cloudstep-site-42/index.html --expires-in 300'],
   'Launch Linux after networking': ['export SUBNET=$(aws ec2 describe-subnets --query "Subnets[-1].SubnetId" --output text)', 'export SG=$(aws ec2 describe-security-groups --query "SecurityGroups[-1].GroupId" --output text)', 'aws ec2 authorize-security-group-ingress --group-id $SG --protocol tcp --port 22 --cidr 203.0.113.10/32', 'aws ec2 create-key-pair --key-name demo-key', 'aws ec2 run-instances --image-id ami-lab-linux --instance-type t3.micro --key-name demo-key --subnet-id $SUBNET --security-group-ids $SG', 'aws ec2 describe-instances --output table'],
   'Investigate access': ['aws iam list-roles', 'aws ec2 describe-instances --query "Reservations[].Instances[].InstanceId" --output text', 'aws s3api list-buckets --query "Buckets[].Name" --output text', 'aws configure list'],
   'Back up a disk': ['aws ec2 create-volume --availability-zone ap-south-1a --size 10 --volume-type gp3', 'export VOL=$(aws ec2 describe-volumes --query "Volumes[-1].VolumeId" --output text)', 'aws ec2 create-snapshot --volume-id $VOL --description nightly', 'aws ec2 describe-snapshots --output table'],
@@ -27,8 +31,8 @@ export const LABS: Record<string, string[]> = {
 }
 
 export const SERVICES: Record<string, string> = {
-  sts: 'get-caller-identity', configure: 'list get set', s3: 'ls mb cp rm rb', s3api: 'list-buckets create-bucket head-bucket list-objects-v2 get-bucket-versioning put-bucket-versioning put-object get-object head-object',
-  ec2: 'describe-instances describe-vpcs describe-subnets describe-security-groups describe-key-pairs describe-volumes describe-snapshots describe-images describe-regions create-vpc create-subnet create-security-group authorize-security-group-ingress start-instances stop-instances reboot-instances terminate-instances run-instances create-key-pair create-volume attach-volume detach-volume delete-volume create-snapshot delete-snapshot',
+  sts: 'get-caller-identity', configure: 'list get set', s3: 'ls mb cp rm rb presign website', s3api: 'list-buckets create-bucket head-bucket list-objects-v2 get-bucket-versioning put-bucket-versioning put-object get-object head-object get-bucket-policy put-bucket-policy delete-bucket-policy get-public-access-block put-public-access-block get-bucket-encryption get-bucket-website get-bucket-lifecycle-configuration get-bucket-replication restore-object',
+  ec2: 'describe-instances describe-vpcs describe-subnets describe-security-groups describe-key-pairs describe-volumes describe-snapshots describe-images describe-regions create-vpc create-subnet create-security-group authorize-security-group-ingress start-instances stop-instances reboot-instances terminate-instances run-instances create-key-pair create-volume attach-volume detach-volume delete-volume create-snapshot delete-snapshot create-internet-gateway attach-internet-gateway detach-internet-gateway delete-internet-gateway create-route-table create-route delete-route associate-route-table delete-route-table modify-subnet-attribute allocate-address associate-address disassociate-address release-address create-nat-gateway delete-nat-gateway delete-subnet delete-vpc describe-internet-gateways describe-route-tables describe-addresses describe-nat-gateways describe-network-acls describe-vpc-peering-connections describe-vpc-endpoints',
   iam: 'list-roles list-users list-groups list-policies get-role create-user delete-user attach-user-policy detach-user-policy list-attached-user-policies create-access-key list-access-keys update-access-key delete-access-key',
   elbv2: 'describe-load-balancers describe-target-groups describe-target-health', autoscaling: 'describe-auto-scaling-groups set-desired-capacity',
   efs: 'describe-file-systems', rds: 'describe-db-instances describe-db-snapshots create-db-snapshot stop-db-instance start-db-instance reboot-db-instance', route53: 'list-hosted-zones list-resource-record-sets list-health-checks',
@@ -38,14 +42,47 @@ export const BUILTINS = 'help clear pwd ls cd mkdir touch cat echo rm cp mv whoa
 /** Services with no resources in the React version yet. Their lists are always empty. */
 const EMPTY: Record<string, string> = { lambda: 'Functions', sqs: 'QueueUrls', sns: 'Topics', dynamodb: 'TableNames', cloudformation: 'StackSummaries', cloudwatch: 'MetricAlarms', ecs: 'clusterArns', eks: 'clusters' }
 const FLAGS: Record<string, string> = {
+  'create-internet-gateway': 'tag-specifications',
+  'attach-internet-gateway': 'internet-gateway-id vpc-id',
+  'detach-internet-gateway': 'internet-gateway-id vpc-id',
+  'delete-internet-gateway': 'internet-gateway-id',
+  'create-route-table': 'vpc-id tag-specifications',
+  'create-route': 'route-table-id destination-cidr-block gateway-id nat-gateway-id vpc-peering-connection-id',
+  'delete-route': 'route-table-id destination-cidr-block',
+  'associate-route-table': 'route-table-id subnet-id',
+  'delete-route-table': 'route-table-id',
+  'modify-subnet-attribute': 'subnet-id map-public-ip-on-launch no-map-public-ip-on-launch',
+  'allocate-address': 'domain',
+  'associate-address': 'allocation-id instance-id',
+  'disassociate-address': 'allocation-id',
+  'release-address': 'allocation-id',
+  'create-nat-gateway': 'subnet-id allocation-id tag-specifications',
+  'delete-nat-gateway': 'nat-gateway-id',
+  'delete-subnet': 'subnet-id',
+  'delete-vpc': 'vpc-id',
+  'presign': 'expires-in',
+  'website': 'index-document error-document',
+  'cp': 'storage-class',
+  'get-bucket-policy': 'bucket',
+  'put-bucket-policy': 'bucket policy',
+  'delete-bucket-policy': 'bucket',
+  'get-public-access-block': 'bucket',
+  'put-public-access-block': 'bucket public-access-block-configuration',
+  'get-bucket-encryption': 'bucket',
+  'get-bucket-website': 'bucket',
+  'get-bucket-lifecycle-configuration': 'bucket',
+  'get-bucket-replication': 'bucket',
+  'restore-object': 'bucket key restore-request',
   'create-vpc': 'cidr-block tag-specifications', 'create-subnet': 'vpc-id cidr-block availability-zone tag-specifications', 'create-security-group': 'group-name description vpc-id', 'authorize-security-group-ingress': 'group-id protocol port cidr source-group',
-  'create-key-pair': 'key-name', 'run-instances': 'image-id subnet-id security-group-ids key-name instance-type count tag-specifications', 'start-instances': 'instance-ids', 'stop-instances': 'instance-ids', 'reboot-instances': 'instance-ids', 'terminate-instances': 'instance-ids',
+  'create-key-pair': 'key-name', 'run-instances': 'image-id subnet-id security-group-ids key-name instance-type count tag-specifications associate-public-ip-address no-associate-public-ip-address', 'start-instances': 'instance-ids', 'stop-instances': 'instance-ids', 'reboot-instances': 'instance-ids', 'terminate-instances': 'instance-ids',
   'describe-instances': 'instance-ids', 'describe-vpcs': 'vpc-ids', 'describe-subnets': 'subnet-ids', 'describe-security-groups': 'group-ids', 'get-role': 'role-name', 'head-bucket': 'bucket', 'list-objects-v2': 'bucket prefix', 'create-bucket': 'bucket create-bucket-configuration',
-  'get-bucket-versioning': 'bucket', 'put-bucket-versioning': 'bucket versioning-configuration', 'get-object': 'bucket key', 'head-object': 'bucket key', 'put-object': 'bucket key body',
+  'get-bucket-versioning': 'bucket', 'put-bucket-versioning': 'bucket versioning-configuration', 'get-object': 'bucket key', 'head-object': 'bucket key', 'put-object': 'bucket key body storage-class',
   'create-volume': 'availability-zone size volume-type iops snapshot-id', 'attach-volume': 'volume-id instance-id', 'detach-volume': 'volume-id instance-id', 'delete-volume': 'volume-id', 'create-snapshot': 'volume-id description', 'delete-snapshot': 'snapshot-id',
   'create-user': 'user-name', 'delete-user': 'user-name', 'attach-user-policy': 'user-name policy-arn', 'detach-user-policy': 'user-name policy-arn', 'list-attached-user-policies': 'user-name', 'create-access-key': 'user-name', 'list-access-keys': 'user-name', 'update-access-key': 'user-name access-key-id status', 'delete-access-key': 'user-name access-key-id',
   'describe-target-health': 'target-group-arn', 'set-desired-capacity': 'auto-scaling-group-name desired-capacity', 'create-db-snapshot': 'db-instance-identifier db-snapshot-identifier', 'stop-db-instance': 'db-instance-identifier', 'start-db-instance': 'db-instance-identifier', 'reboot-db-instance': 'db-instance-identifier', 'list-resource-record-sets': 'hosted-zone-id',
 }
+/** Flags that take no value. */
+const SWITCHES = ['map-public-ip-on-launch', 'no-map-public-ip-on-launch', 'associate-public-ip-address', 'no-associate-public-ip-address']
 const HELP = `Cloudstep Bash simulation · ${REGION}\n${BUILTINS.join(' ')}\nUse aws help or aws <service> help. Tab completes commands and local paths.\nSupports quotes, $variables, simple $(commands), >, >> and pipes.\n↑ ↓ history · Ctrl+C cancel · Ctrl+L clear. Home is shared between tabs.\nNo network, real credentials, package installs or native programs.`
 
 const fail = (message: string): never => { throw new Error(message) }
@@ -97,7 +134,7 @@ function format(value: any, mode: string): string {
 }
 
 const PREFIX: Record<string, string> = { elbv2: 'elasticloadbalancing', efs: 'elasticfilesystem', s3api: 's3' }
-const S3_ACTIONS: Record<string, string> = { 'list-buckets': 'ListAllMyBuckets', 'head-bucket': 'ListBucket', 'list-objects-v2': 'ListBucket', 'head-object': 'GetObject' }
+const S3_ACTIONS: Record<string, string> = { 'list-buckets': 'ListAllMyBuckets', 'head-bucket': 'ListBucket', 'list-objects-v2': 'ListBucket', 'head-object': 'GetObject', 'get-public-access-block': 'GetBucketPublicAccessBlock', 'put-public-access-block': 'PutBucketPublicAccessBlock', 'get-bucket-encryption': 'GetEncryptionConfiguration', 'get-bucket-lifecycle-configuration': 'GetLifecycleConfiguration', 'get-bucket-replication': 'GetReplicationConfiguration' }
 const pascal = (op: string) => op.split('-').map(w => (['db'].includes(w) ? 'DB' : w[0].toUpperCase() + w.slice(1))).join('')
 
 function aws(t: Term, h: Host, args: string[]): string {
@@ -107,6 +144,7 @@ function aws(t: Term, h: Host, args: string[]): string {
     const k = args[i]
     if (k === '--help') pos.push('help')
     else if (k === '--no-cli-pager') continue
+    else if (SWITCHES.includes(k.slice(2))) opts.set(k.slice(2), 'true')
     else if (k.startsWith('--')) {
       const [flag, ...value] = k.slice(2).split('=')
       need(value.length || (i + 1 < args.length && !args[i + 1].startsWith('--')), 'Expected argument for ' + k)
@@ -149,6 +187,25 @@ function aws(t: Term, h: Host, args: string[]): string {
   const object = (n: string, k: string) => bucket(n).objects.find(o => o.key === k && !o.deleted) ?? error('NoSuchKey', `Use aws s3 ls s3://${n} to check the exact key.`)
   const live = (n: string, from = '') => bucket(n).objects.filter(o => !o.deleted && o.key.startsWith(from))
   const s3 = (action: string, n?: string, k?: string) => allow('s3:' + action, n ? `arn:aws:s3:::${n}${k === undefined ? '' : '/' + k}` : '*')
+  const bucketSetting = (op: string, n: string): unknown => {
+    const b = bucket(n)
+    switch (op) {
+      case 'put-bucket-policy': { const p = req('policy'), text = p.startsWith('file://') ? readFile(h, pathOf(t, p.slice(7))) : p; need(text.trim(), 'MalformedPolicy: the policy is empty.'); apply(v => setBucketPolicy(v, n, text)); return '' }
+      case 'delete-bucket-policy': apply(v => setBucketPolicy(v, n, '')); return ''
+      case 'get-bucket-policy': return { Policy: b.policy ?? error('NoSuchBucketPolicy', 'The bucket policy does not exist') }
+      case 'put-public-access-block': {
+        const all = ['BlockPublicAcls', 'IgnorePublicAcls', 'BlockPublicPolicy', 'RestrictPublicBuckets'], given = req('public-access-block-configuration').split(',')
+        const on = given.every(g => all.includes(g.split('=')[0]) && g.endsWith('=true')), off = given.every(g => all.includes(g.split('=')[0]) && g.endsWith('=false'))
+        need(given.length === 4 && (on || off), 'Set all four settings to the same value here: ' + all.map(a => a + '=false').join(','))
+        apply(v => setBlockPublic(v, n, on)); return ''
+      }
+      case 'get-public-access-block': { const on = b.blockPublic !== false; return { PublicAccessBlockConfiguration: { BlockPublicAcls: on, IgnorePublicAcls: on, BlockPublicPolicy: on, RestrictPublicBuckets: on } } }
+      case 'get-bucket-encryption': return { ServerSideEncryptionConfiguration: { Rules: [{ ApplyServerSideEncryptionByDefault: { SSEAlgorithm: b.encryption === 'SSE-KMS' ? 'aws:kms' : 'AES256' } }] } }
+      case 'get-bucket-website': return b.website ? { IndexDocument: { Suffix: b.website.index }, ...(b.website.error ? { ErrorDocument: { Key: b.website.error } } : {}) } : error('NoSuchWebsiteConfiguration', 'The bucket has no website configuration')
+      case 'get-bucket-lifecycle-configuration': return b.lifecycle?.length ? { Rules: b.lifecycle.map(r => ({ ID: r.id, Status: 'Enabled', Filter: { Prefix: r.prefix }, Transitions: r.transitions.map(q => ({ Days: q.days, StorageClass: q.to })), ...(r.expireDays ? { Expiration: { Days: r.expireDays } } : {}), ...(r.noncurrentDays ? { NoncurrentVersionExpiration: { NoncurrentDays: r.noncurrentDays } } : {}) })) } : error('NoSuchLifecycleConfiguration', 'The lifecycle configuration does not exist')
+      default: return b.replication ? { ReplicationConfiguration: { Rules: [{ Status: 'Enabled', Filter: { Prefix: b.replication.prefix }, Destination: { Bucket: 'arn:aws:s3:::' + b.replication.to } }] } } : error('ReplicationConfigurationNotFoundError', 'The replication configuration was not found')
+    }
+  }
   let out: unknown
 
   if (svc === 'sts') out = { UserId: 'CLOUDSTEPUSER', Account: ACCOUNT, Arn: arnOf(who) }
@@ -160,15 +217,18 @@ function aws(t: Term, h: Host, args: string[]): string {
       need(x && y && (x.startsWith('s3://') || y.startsWith('s3://')), 'Usage: aws s3 cp local-file s3://bucket/key (or reverse)')
       const src = x.startsWith('s3://'), dest = y.startsWith('s3://'), [sn, sk] = src ? uri(x) : ['', x]
       if (src) s3('GetObject', sn, sk)
-      const text = src ? object(sn, sk).body : readFile(h, pathOf(t, x))
+      if (src) object(sn, sk)
+      const text = src ? readObject(h.get(), sn, sk).body : readFile(h, pathOf(t, x))
       if (y === '-') return text
       if (dest) {
         const [dn, dk] = uri(y), key = !dk || dk.endsWith('/') ? dk + baseName(sk) : dk
-        s3('PutObject', dn, key); bucket(dn); apply(v => putObject(v, dn, key, text))
+        s3('PutObject', dn, key); bucket(dn); apply(v => putObject(v, dn, key, text, now, opt('storage-class') as StorageClass | undefined))
       } else writeFile(h, isDir(h, pathOf(t, y)) ? pathOf(t, y + '/' + baseName(sk)) : pathOf(t, y), text)
       return `${src ? (dest ? 'copy' : 'download') : 'upload'}: ${x} to ${y}`
     }
     const [n, k] = uri(x)
+    if (op === 'presign') { object(n, k); return presign(h.get(), n, k, Number(opt('expires-in') ?? 3600), now, who) }
+    if (op === 'website') { need(!k, 'Bucket name only'); s3('PutBucketWebsite', n); bucket(n); apply(v => setWebsite(v, n, { index: req('index-document'), error: opt('error-document') ?? '' })); return '' }
     if (op === 'mb') { need(!k, 'Bucket name only'); s3('CreateBucket', n); apply(v => createBucket(v, n)); return 'make_bucket: ' + n }
     if (op === 'ls') { s3('ListBucket', n); return live(n, k).map(o => String(bytes(o.body)).padStart(10) + ' ' + o.key).join('\n') }
     if (op === 'rm') {
@@ -189,12 +249,13 @@ function aws(t: Term, h: Host, args: string[]): string {
     else if (op === 'list-objects-v2') { const Contents = live(n, opt('prefix')).map(o => ({ Key: o.key, Size: bytes(o.body) })); out = { Contents, KeyCount: Contents.length, Name: n } }
     else if (op === 'get-bucket-versioning') out = bucket(n).versioning ? { Status: 'Enabled' } : {}
     else if (op === 'put-bucket-versioning') { need(['Status=Enabled', 'Status=Suspended'].includes(req('versioning-configuration')), 'Use Status=Enabled or Status=Suspended'); apply(v => setVersioning(v, n, opt('versioning-configuration') === 'Status=Enabled')); return '' }
-    else if (op === 'put-object') { const text = opt('body') ? readFile(h, pathOf(t, opt('body')!)) : ''; apply(v => putObject(v, n, req('key'), text)); return '' }
-    else {
+    else if (op === 'put-object') { const text = opt('body') ? readFile(h, pathOf(t, opt('body')!)) : ''; apply(v => putObject(v, n, req('key'), text, now, opt('storage-class') as StorageClass | undefined)); return '' }
+    else if (op === 'restore-object') { object(n, req('key')); apply(v => restoreObject(v, n, req('key'), /Tier=(\w+)/.exec(req('restore-request'))?.[1] ?? 'Standard', Number(/Days=(\d+)/.exec(req('restore-request'))?.[1]))); return '' }
+    else if (op.includes('object')) {
       const o = object(n, req('key'))
-      if (op === 'get-object') { need(x, 'Provide an output filename'); writeFile(h, pathOf(t, x), o.body) }
-      out = { ContentLength: bytes(o.body), ServerSideEncryption: 'AES256' }
-    }
+      if (op === 'get-object') { need(x, 'Provide an output filename'); writeFile(h, pathOf(t, x), readObject(h.get(), n, o.key).body) }
+      out = { ContentLength: bytes(o.body), StorageClass: classOf(o), ServerSideEncryption: o.encryption === 'SSE-KMS' ? 'aws:kms' : 'AES256', ReplicationStatus: o.replication, ...(op === 'head-object' && isArchived(o) ? { Restore: `ongoing-request="${!!o.restore && now < o.restore.ready}"` } : {}) }
+    } else out = bucketSetting(op, n)
   } else if (svc === 'ec2') out = ec2(op, h, opt, req, apply)
   else if (svc === 'iam') {
     const st = h.get(), user = () => must(st.users, u => u.name === req('user-name'), 'NoSuchEntity · user not found')
@@ -249,13 +310,42 @@ function ec2(op: string, h: Host, opt: (k: string) => string | undefined, req: (
   const s = h.get(), last = <T,>(list: T[]) => list[list.length - 1]
   const tags = (r: { name: string }) => [{ Key: 'Name', Value: r.name }]
   const vpc = (v: Vpc) => ({ VpcId: v.id, CidrBlock: v.cidr, State: 'available', Tags: tags(v) })
-  const subnet = (n: Subnet) => ({ SubnetId: n.id, VpcId: n.vpcId, AvailabilityZone: n.az, CidrBlock: n.cidr, Tags: tags(n) })
+  const subnet = (n: Subnet) => ({ SubnetId: n.id, VpcId: n.vpcId, AvailabilityZone: n.az, CidrBlock: n.cidr, MapPublicIpOnLaunch: !!n.autoPublic, Tags: tags(n) })
   const instance = (i: Instance) => ({ InstanceId: i.id, InstanceType: i.type, State: { Name: i.state }, PrivateIpAddress: i.privateIp, PublicIpAddress: i.publicIp, SubnetId: i.subnetId, VpcId: h.get().subnets.find(n => n.id === i.subnetId)?.vpcId, Tags: tags(i) })
   const group = (g: SecurityGroup) => ({ GroupId: g.id, GroupName: g.name, VpcId: g.vpcId, IpPermissions: g.rules.map(r => ({ IpProtocol: 'tcp', FromPort: r.port, ToPort: r.port, ...(r.source.startsWith('sg-') ? { UserIdGroupPairs: [{ GroupId: r.source }] } : { IpRanges: [{ CidrIp: r.source }] }) })) })
   const pick = <T extends { id: string }>(list: T[], flag: string): T[] => (opt(flag) ? [must(list, r => r.id === opt(flag), 'Resource not found: ' + opt(flag))] : list)
   const label = opt('tag-specifications')?.match(/Key=Name,Value=([\w.-]+)/)?.[1] ?? 'shell-' + (s.vpcs.length + s.subnets.length + s.instances.length + 1)
   const volume = (v: State['volumes'][number]) => ({ VolumeId: v.id, Size: v.size, VolumeType: v.type, AvailabilityZone: v.az, State: v.state, Encrypted: v.encrypted })
+  const igw = (g: net.InternetGateway) => ({ InternetGatewayId: g.id, Attachments: g.vpcId ? [{ State: 'available', VpcId: g.vpcId }] : [], Tags: tags(g) })
+  const table = (r: net.RouteTable) => ({ RouteTableId: r.id, VpcId: r.vpcId, Associations: [...(r.main ? [{ Main: true }] : []), ...r.subnetIds.map(SubnetId => ({ Main: false, SubnetId }))], Routes: [{ DestinationCidrBlock: h.get().vpcs.find(v => v.id === r.vpcId)?.cidr, GatewayId: 'local', State: 'active' }, ...r.routes.map(q => ({ DestinationCidrBlock: q.dest, [q.target.startsWith('nat-') ? 'NatGatewayId' : q.target.startsWith('pcx-') ? 'VpcPeeringConnectionId' : 'GatewayId']: q.target, State: net.routeWorks(h.get(), r, q) ? 'active' : 'blackhole' }))], Tags: tags(r) })
+  const nat = (n: net.NatGateway) => ({ NatGatewayId: n.id, SubnetId: n.subnetId, State: n.state, NatGatewayAddresses: [{ AllocationId: n.eipId, PublicIp: h.get().eips.find(e => e.id === n.eipId)?.address }], Tags: tags(n) })
+  const known = (list: { id: string }[], flag: string) => must(list, r => r.id === req(flag), 'Resource not found: ' + req(flag)).id
   switch (op) {
+    case 'describe-internet-gateways': return { InternetGateways: s.igws.map(igw) }
+    case 'describe-route-tables': return { RouteTables: s.routeTables.map(table) }
+    case 'describe-addresses': return { Addresses: s.eips.map(e => ({ PublicIp: e.address, AllocationId: e.id, ...(e.usedBy.startsWith('i-') ? { InstanceId: e.usedBy } : e.usedBy ? { NatGatewayId: e.usedBy } : {}) })) }
+    case 'describe-nat-gateways': return { NatGateways: s.nats.map(nat) }
+    case 'describe-network-acls': return { NetworkAcls: s.acls.map(a => ({ NetworkAclId: a.id, VpcId: a.vpcId, IsDefault: a.isDefault, Associations: a.subnetIds.map(SubnetId => ({ SubnetId })), Entries: a.rules.map(r => ({ RuleNumber: r.number, Egress: !r.inbound, PortRange: { From: r.from, To: r.to }, CidrBlock: r.cidr, RuleAction: r.allow ? 'allow' : 'deny' })) })) }
+    case 'describe-vpc-peering-connections': return { VpcPeeringConnections: s.peerings.map(p => ({ VpcPeeringConnectionId: p.id, RequesterVpcInfo: { VpcId: p.from }, AccepterVpcInfo: { VpcId: p.to }, Status: { Code: p.state } })) }
+    case 'describe-vpc-endpoints': return { VpcEndpoints: s.endpoints.map(e => ({ VpcEndpointId: e.id, VpcEndpointType: e.kind === 'gateway' ? 'Gateway' : 'Interface', VpcId: e.vpcId, ServiceName: `com.amazonaws.${REGION}.${e.service}`, RouteTableIds: e.tableIds, SubnetIds: e.subnetIds })) }
+    case 'create-internet-gateway': apply(v => net.createInternetGateway(v, label)); return { InternetGateway: igw(last(h.get().igws)) }
+    case 'attach-internet-gateway': apply(v => net.attachInternetGateway(v, req('internet-gateway-id'), req('vpc-id'))); return ''
+    case 'detach-internet-gateway': known(s.igws.filter(g => g.vpcId === req('vpc-id')), 'internet-gateway-id'); apply(v => net.detachInternetGateway(v, req('internet-gateway-id'))); return ''
+    case 'delete-internet-gateway': known(s.igws, 'internet-gateway-id'); apply(v => net.deleteInternetGateway(v, req('internet-gateway-id'))); return ''
+    case 'create-route-table': apply(v => net.createRouteTable(v, req('vpc-id'), label)); return { RouteTable: table(last(h.get().routeTables)) }
+    case 'create-route': apply(v => net.addRoute(v, req('route-table-id'), req('destination-cidr-block'), opt('nat-gateway-id') ?? opt('vpc-peering-connection-id') ?? req('gateway-id'))); return { Return: true }
+    case 'delete-route': known(s.routeTables, 'route-table-id'); need(s.routeTables.some(r => r.id === opt('route-table-id') && r.routes.some(q => q.dest === req('destination-cidr-block'))), 'InvalidRoute.NotFound'); apply(v => net.removeRoute(v, req('route-table-id'), req('destination-cidr-block'))); return ''
+    case 'associate-route-table': apply(v => net.associateTable(v, req('route-table-id'), req('subnet-id'))); return { AssociationState: { State: 'associated' } }
+    case 'delete-route-table': apply(v => net.deleteRouteTable(v, req('route-table-id'))); return ''
+    case 'modify-subnet-attribute': known(s.subnets, 'subnet-id'); need(!!opt('map-public-ip-on-launch') !== !!opt('no-map-public-ip-on-launch'), 'Use --map-public-ip-on-launch or --no-map-public-ip-on-launch'); apply(v => net.setAutoPublic(v, req('subnet-id'), !!opt('map-public-ip-on-launch'))); return ''
+    case 'allocate-address': apply(v => net.allocateAddress(v)); return { PublicIp: last(h.get().eips).address, AllocationId: last(h.get().eips).id, Domain: 'vpc' }
+    case 'associate-address': apply(v => net.associateAddress(v, req('allocation-id'), req('instance-id'))); return { Return: true }
+    case 'disassociate-address': apply(v => net.disassociateAddress(v, req('allocation-id'))); return ''
+    case 'release-address': known(s.eips, 'allocation-id'); apply(v => net.releaseAddress(v, req('allocation-id'))); return ''
+    case 'create-nat-gateway': apply(v => net.createNat(v, label, req('subnet-id'), req('allocation-id'))); return { NatGateway: nat(last(h.get().nats)) }
+    case 'delete-nat-gateway': known(s.nats, 'nat-gateway-id'); apply(v => net.deleteNat(v, req('nat-gateway-id'))); return { NatGatewayId: opt('nat-gateway-id') }
+    case 'delete-subnet': apply(v => net.deleteSubnet(v, req('subnet-id'))); return ''
+    case 'delete-vpc': apply(v => net.deleteVpc(v, req('vpc-id'))); return ''
     case 'describe-regions': return { Regions: [{ RegionName: REGION }] }
     case 'describe-vpcs': return { Vpcs: pick(s.vpcs, 'vpc-ids').map(vpc) }
     case 'describe-subnets': return { Subnets: pick(s.subnets, 'subnet-ids').map(subnet) }
@@ -287,7 +377,7 @@ function ec2(op: string, h: Host, opt: (k: string) => string | undefined, req: (
       need(image === 'ami-lab-linux' || s.images.some(m => m.id === image), 'Use --image-id ami-lab-linux or one of your own AMI IDs')
       need(!opt('key-name') || s.keyPairs.some(k => k.name === opt('key-name')), 'Unknown key. Use aws ec2 create-key-pair --key-name demo')
       const count = Number(opt('count') ?? 1)
-      apply(v => launch(v, { name: label, type, ami: image === 'ami-lab-linux' ? AMIS[0] : image, subnetId: req('subnet-id'), allowSsh: false, allowHttp: false, count, groupId: req('security-group-ids'), key: opt('key-name') }))
+      apply(v => launch(v, { name: label, type, ami: image === 'ami-lab-linux' ? AMIS[0] : image, subnetId: req('subnet-id'), allowSsh: false, allowHttp: false, count, groupId: req('security-group-ids'), key: opt('key-name'), autoPublic: opt('associate-public-ip-address') ? true : opt('no-associate-public-ip-address') ? false : undefined }))
       return { Instances: h.get().instances.slice(-count).map(instance) }
     }
     case 'create-volume': {

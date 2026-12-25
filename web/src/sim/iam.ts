@@ -1,4 +1,5 @@
 import { hash, log, must, need, type State } from '../model'
+import { bucketDecision } from './s3'
 
 export interface Statement { effect: 'Allow' | 'Deny'; action: string; resource?: string; /** Set when the statement only applies with (true) or without (false) MFA. */ mfa?: boolean }
 export interface Policy { name: string; statements: Statement[]; managed: boolean }
@@ -108,7 +109,7 @@ export const policyDocument = (p: Policy) => JSON.stringify({ Version: '2012-10-
 
 // ---- Evaluation ----
 export interface Decision { allowed: boolean; reason: string }
-const matches = (pattern: string, value: string, flags = '') => new RegExp('^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', flags).test(value)
+export const matches = (pattern: string, value: string, flags = '') => new RegExp('^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', flags).test(value)
 /** AWS evaluation order for identity policies: explicit Deny wins, then Allow, otherwise implicit deny. */
 export function evaluatePolicies(s: State, names: string[], action: string, resource = '*', mfa = false): Decision {
   const hits = policies(s).filter(p => names.includes(p.name)).flatMap(p => p.statements
@@ -122,6 +123,14 @@ export function evaluate(s: State, userName: string, action: string, resource = 
   return evaluatePolicies(s, userPolicies(s, must(s.users, u => u.name === userName, 'Choose a user.')), action, resource, mfa)
 }
 export function decide(s: State, who: Session | null, action: string, resource = '*'): Decision {
+  const own = identityDecision(s, who, action, resource)
+  if (!who || !resource.startsWith('arn:aws:s3:::')) return own
+  // Within one account, a bucket policy can grant access by itself. An explicit deny on either side wins.
+  const bucket = bucketDecision(s, who, action, resource)
+  if (bucket === 'Deny') return { allowed: false, reason: 'Explicit deny in the bucket policy' }
+  return bucket === 'Allow' && own.reason.startsWith('Implicit') ? { allowed: true, reason: 'Allowed by the bucket policy' } : own
+}
+function identityDecision(s: State, who: Session | null, action: string, resource: string): Decision {
   if (!who) return { allowed: false, reason: 'Not signed in' }
   if (who.kind === 'root') return { allowed: true, reason: 'Root user' }
   if (who.kind === 'user') return s.users.some(u => u.name === who.name) ? evaluate(s, who.name, action, resource, who.mfa) : { allowed: false, reason: 'This user was deleted' }
