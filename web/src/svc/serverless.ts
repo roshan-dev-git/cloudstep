@@ -1,5 +1,5 @@
 import { hash, need, newId } from '../model'
-import { decide, evaluatePolicies } from '../sim/iam'
+import { decide, evaluatePolicies, evaluateRole } from '../sim/iam'
 import { putObject } from '../sim/s3'
 import { area, buckets, bytes, chk, clip, int, json, metric, multi, n, nameOf, of, roles, sel, subnets, t, time, usd, writeLog, type Ctx, type Item, type Out, type Service, type V } from './kit'
 import { receive, removeMessages, visible } from './messaging'
@@ -27,7 +27,7 @@ export function invoke(c: Ctx, f: Item, event: any, how = 'sync'): string {
   let result = '', error = late ? `Task timed out after ${d.timeout}.00 seconds` : ''
   c.patch(f.id, { warm: c.now + 60000, runs: (d.runs ?? 0) + 1, cost: (d.cost ?? 0) + cost })
   if (!error) try {
-    const role = c.s.roles.find(r => r.name === d.role), target = c.find(d.target), allow = (action: string) => { if (!role || !evaluatePolicies(c.s, role.policies, action).allowed) throw new Error(`AccessDeniedException: the execution role ${d.role || '(none)'} is not allowed to perform ${action}`) }
+    const role = c.s.roles.find(r => r.name === d.role), target = c.find(d.target), allow = (action: string) => { if (!role || !evaluateRole(c.s, role, action).allowed) throw new Error(`AccessDeniedException: the execution role ${d.role || '(none)'} is not allowed to perform ${action}`) }
     if (d.code === 'error') throw new Error('Something failed')
     if (d.code === 'echo') result = JSON.stringify({ received: event })
     if (d.code === 'slow') result = '"done"'
@@ -42,7 +42,7 @@ export function invoke(c: Ctx, f: Item, event: any, how = 'sync'): string {
     if (d.code === 'forward') { if (!target) throw new Error('No target is set'); allow(NEEDS[target.kind] ?? 'lambda:InvokeFunction'); const out = c.deliver(target.id, event); if (out.startsWith('Failed')) throw new Error(out); result = JSON.stringify(out) }
   } catch (e) { error = (e as Error).message }
   const role = c.s.roles.find(r => r.name === d.role)
-  if (role && evaluatePolicies(c.s, role.policies, 'logs:PutLogEvents').allowed) {
+  if (role && evaluateRole(c.s, role, 'logs:PutLogEvents').allowed) {
     writeLog(c, group, `START RequestId: ${request} Version: ${d.version ? d.version : '$LATEST'}`)
     if (error) writeLog(c, group, `[ERROR] ${error}`)
     writeLog(c, group, `REPORT RequestId: ${request} Duration: ${took} ms Billed Duration: ${took + init} ms Memory Size: ${d.memory} MB${init ? ` Init Duration: ${init} ms` : ''}`)

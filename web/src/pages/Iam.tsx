@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ACCOUNT, THIS_ACCOUNT, TRUST, createAccessKey, createGroup, createPolicyJson, createRole, createUser, credentialReport, deleteAccessKey, deleteGroup, deletePolicy, deleteRole, deleteUser, evaluate, passwordProblems, policies, policyDocument, resetPassword, roleArn, setKeyActive, setPasswordPolicy, updateUser, userArn, type Decision } from '../sim/iam'
+import { ACCOUNT, THIS_ACCOUNT, TRUST, accessAdvisor, setRoleBoundary, createAccessKey, createGroup, createPolicyJson, createRole, createUser, credentialReport, deleteAccessKey, deleteGroup, deletePolicy, deleteRole, deleteUser, evaluate, passwordProblems, policies, policyDocument, resetPassword, roleArn, setKeyActive, setPasswordPolicy, updateUser, userArn, type Decision } from '../sim/iam'
 import { type State } from '../model'
 import { perform, run, useNow } from '../store'
 import { Check, Drawer, Facts, Field, Form, Note, Options, Panel, Status, Table, all, download, num, text } from '../ui'
@@ -20,6 +20,9 @@ function Toggles({ title, options, chosen, onChange }: { title: string; options:
     </fieldset>
   )
 }
+
+const Boundary = ({ state, value, onChange }: { state: State; value?: string; onChange: (v: string) => void }) => <Field label="Permissions boundary" hint="The most this identity can ever do. It grants nothing by itself."><select value={value ?? ''} onChange={e => onChange(e.target.value)}><option value="">None</option>{names(state).map(x => <option key={x}>{x}</option>)}</select></Field>
+const Advisor = ({ state, of }: { state: State; of: State['users'][number] | State['roles'][number] }) => <><h3>Access Advisor</h3><Table head={['Service', 'Allowed by', 'Last used']} empty="No permissions yet." rows={accessAdvisor(state, of).map(r => ({ key: r.service, cells: [r.service, r.from, r.last ? new Date(r.last).toLocaleString() : 'Not used. Consider removing it.'] }))} /></>
 
 function Users({ state }: { state: State }) {
   const now = useNow(), [selected, setSelected] = useState(''), [secret, setSecret] = useState<{ user: string; id: string; secret: string }>()
@@ -51,6 +54,8 @@ function Users({ state }: { state: State }) {
           <p>To use it in CloudShell:</p><pre>{`aws configure set aws_access_key_id ${secret.id}\naws configure set aws_secret_access_key ${secret.secret}\naws sts get-caller-identity`}</pre>
           <div className="row"><button onClick={() => download(user.name + '_accessKeys.csv', `Access key ID,Secret access key\n${secret.id},${secret.secret}\n`)}>Download .csv file</button><button onClick={() => setSecret(undefined)}>Done</button></div></div>}
         <Toggles title="Groups" options={state.userGroups.map(g => g.name)} chosen={user.groups} onChange={groups => change({ groups }, groups.length > user.groups.length ? 'AddUserToGroup' : 'RemoveUserFromGroup')} />
+        <Boundary state={state} value={user.boundary} onChange={b => change({ boundary: b || undefined }, b ? 'PutUserPermissionsBoundary' : 'DeleteUserPermissionsBoundary')} />
+        <Advisor state={state} of={user} />
         <Toggles title="Permissions policies" options={names(state)} chosen={user.policies} onChange={next => change({ policies: next }, next.length > user.policies.length ? 'AttachUserPolicy' : 'DetachUserPolicy')} />
       </Panel>}
       <Drawer title="Create user" open={!state.users.length}>
@@ -70,15 +75,17 @@ const Groups = ({ state }: { state: State }) => (
   </>
 )
 
-const Roles = ({ state }: { state: State }) => (
-  <>
+function Roles({ state }: { state: State }) {
+  const [selected, setSelected] = useState(''), role = state.roles.find(r => r.name === selected)
+  return <>
     <h1>Roles</h1>
-    <Panel title={`Roles (${state.roles.length})`}><Table head={['Role', 'Trusted entity', 'Policies', 'Actions']} empty="No roles." rows={state.roles.map(r => ({ key: r.name, cells: [r.name, r.service === THIS_ACCOUNT ? 'This account' : r.service, r.policies.join(', ') || '–', <button onClick={() => remove(r.name, s => deleteRole(s, r.name), 'iam:DeleteRole', roleArn(r.name))}>Delete</button>] }))} /></Panel>
+    <Panel title={`Roles (${state.roles.length})`}><Table head={['Role', 'Trusted entity', 'Policies', 'Actions']} empty="No roles." rows={state.roles.map(r => ({ key: r.name, selected: r === role, onClick: () => setSelected(r.name), cells: [<button className="link">{r.name}</button>, r.service === THIS_ACCOUNT ? 'This account' : r.service, r.policies.join(', ') || '–', <button onClick={e => { e.stopPropagation(); remove(r.name, s => deleteRole(s, r.name), 'iam:DeleteRole', roleArn(r.name)) }}>Delete</button>] }))} /></Panel>
+    {role && <Panel title={`Role: ${role.name}`}><Facts items={[['ARN', roleArn(role.name)], ['Maximum session', '1 hour']]} /><Boundary state={state} value={role.boundary} onChange={b => perform('Boundary changed.', s => setRoleBoundary(s, role.name, b), 'iam:PutRolePermissionsBoundary', roleArn(role.name))} /><h3>Trust policy</h3><pre className="code">{JSON.stringify({ Version: '2012-10-17', Statement: [{ Effect: 'Allow', Principal: role.service.startsWith('arn') ? { AWS: role.service } : { Service: role.service }, Action: 'sts:AssumeRole' }] }, null, 2)}</pre><Advisor state={state} of={role} /></Panel>}
     <Panel title="Create role"><Form submit="Create role" onSubmit={d => run(s => createRole(s, text(d, 'name'), text(d, 'service'), all(d, 'policy')), 'iam:CreateRole', roleArn(text(d, 'name')))}>
       <Field label="Role name"><input name="name" placeholder="ec2-s3-reader" autoCapitalize="off" /></Field><Field label="Trusted entity" hint="Choose this account to let IAM users switch to the role."><Options name="service" items={TRUST.map(t => [t, t === THIS_ACCOUNT ? `This account (${ACCOUNT})` : t])} /></Field><Checks options={names(state)} /><br /></Form>
-      <Note>To switch roles, sign in as an IAM user that is allowed sts:AssumeRole on the role, then open the account menu. Role sessions last one hour. Test permissions boundaries, conditions and SCPs in <a href="#/access">Advanced IAM</a>. They do not limit users in this account, and trust between accounts is not built.</Note></Panel>
+      <Note>To switch roles, sign in as an IAM user that is allowed sts:AssumeRole on the role, then open the account menu. Role sessions last one hour. Compare policy types in <a href="#/access">Advanced IAM</a>, try a trusted partner in <a href="#/cross-account">Cross-account access</a>, and limit the whole account with SCPs in <a href="#/organizations/org-self">Organizations</a>.</Note></Panel>
   </>
-)
+}
 
 const SAMPLE = JSON.stringify({ Version: '2012-10-17', Statement: [{ Sid: 'ReadReports', Effect: 'Allow', Action: ['s3:GetObject', 's3:ListBucket'], Resource: ['arn:aws:s3:::my-practice-bucket', 'arn:aws:s3:::my-practice-bucket/*'] }] }, null, 2)
 function Policies({ state }: { state: State }) {
@@ -89,7 +96,7 @@ function Policies({ state }: { state: State }) {
       <Panel title="Policies"><Table head={['Policy', 'Type', 'Actions']} empty="" rows={policies(state).map(x => ({ key: x.name, selected: x.name === selected, onClick: () => setSelected(x.name), cells: [<button className="link">{x.name}</button>, x.managed ? 'AWS managed' : 'Customer managed', x.managed ? '–' : <button onClick={e => { e.stopPropagation(); remove(x.name, s => deletePolicy(s, x.name), 'iam:DeletePolicy') }}>Delete</button>] }))} /></Panel>
       {p && <Panel title={p.name}><pre className="code">{policyDocument(p)}</pre>{p.managed && <Note>A shortened version of the AWS policy, covering the services in this simulator.</Note>}</Panel>}
       <Panel title="Create policy"><Form keep submit="Create policy" onSubmit={d => run(s => createPolicyJson(s, text(d, 'name'), text(d, 'json')), 'iam:CreatePolicy')}>
-        <Field label="Policy name"><input name="name" placeholder="read-reports" autoCapitalize="off" /></Field><Field label="Policy document (JSON)" hint="Supports Effect, Action, Resource and the aws:MultiFactorAuthPresent condition. Anything else is rejected."><textarea name="json" className="code" rows={14} spellCheck={false} defaultValue={SAMPLE} /></Field></Form>
+        <Field label="Policy name"><input name="name" placeholder="read-reports" autoCapitalize="off" /></Field><Field label="Policy document (JSON)" hint="Supports Effect, Action, NotAction, Resource, NotResource and Condition with the usual operators. Requests carry aws:SourceIp, aws:RequestedRegion, aws:username, aws:PrincipalArn, aws:MultiFactorAuthPresent, aws:CurrentTime and, for launches, ec2:InstanceType."><textarea name="json" className="code" rows={14} spellCheck={false} defaultValue={SAMPLE} /></Field></Form>
         <Note>Resource limits apply to S3, IAM and sts:AssumeRole. Other services check the action against Resource "*".</Note></Panel>
     </>
   )
@@ -101,8 +108,8 @@ function Simulator({ state }: { state: State }) {
     <>
       <h1>Policy simulator</h1>
       <Panel title="Test a permission">
-        <Form keep submit="Run simulation" onSubmit={d => { try { setResult(evaluate(state, text(d, 'user'), text(d, 'action'), text(d, 'resource') || '*', d.has('mfa'))); return '' } catch (e) { setResult(undefined); return (e as Error).message } }}>
-          <Field label="User"><Options name="user" items={state.users.map(u => [u.name, u.name])} /></Field><Field label="Action"><input name="action" defaultValue="s3:GetObject" autoCapitalize="off" /></Field><Field label="Resource"><input name="resource" defaultValue="*" placeholder="arn:aws:s3:::my-practice-bucket/report.txt" autoCapitalize="off" /></Field><Check name="mfa" label="Signed in with MFA" />
+        <Form keep submit="Run simulation" onSubmit={d => { try { setResult(evaluate(state, text(d, 'user'), text(d, 'action'), text(d, 'resource') || '*', d.has('mfa'), { 'aws:SourceIp': text(d, 'ip'), 'aws:RequestedRegion': text(d, 'region') })); return '' } catch (e) { setResult(undefined); return (e as Error).message } }}>
+          <Field label="User"><Options name="user" items={state.users.map(u => [u.name, u.name])} /></Field><Field label="Action"><input name="action" defaultValue="s3:GetObject" autoCapitalize="off" /></Field><Field label="Resource"><input name="resource" defaultValue="*" placeholder="arn:aws:s3:::my-practice-bucket/report.txt" autoCapitalize="off" /></Field><Field label="Source IP address"><input name="ip" defaultValue="203.0.113.10" /></Field><Field label="Requested Region"><Options name="region" items={['ap-south-1', 'us-east-1', 'eu-central-1'].map((r): [string, string] => [r, r])} /></Field><Check name="mfa" label="Signed in with MFA" />
         </Form>
         {result && <p className={result.allowed ? 'success' : 'error'} role="status">{result.allowed ? 'Allowed' : 'Denied'} · {result.reason}</p>}
       </Panel>

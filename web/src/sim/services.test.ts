@@ -59,8 +59,25 @@ describe('IAM sessions and access keys', () => {
     expect(iam.evaluate(s, 'dev', 's3:GetObject', 'arn:aws:s3:::other/a').allowed).toBe(false)
     expect(iam.evaluate(s, 'dev', 's3:DeleteObject', 'arn:aws:s3:::logs/a', false).allowed).toBe(false)
     expect(iam.evaluate(s, 'dev', 's3:DeleteObject', 'arn:aws:s3:::logs/a', true).allowed).toBe(true)
-    expect(() => iam.parsePolicy('{"Version":"2012-10-17","Statement":[{"Effect":"Allow","NotAction":"s3:*","Resource":"*"}]}')).toThrow(/NotAction/)
-    expect(() => iam.parsePolicy('{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*","Condition":{"IpAddress":{"aws:SourceIp":"1.2.3.4/32"}}}]}')).toThrow(/only condition/)
+    expect(() => iam.parsePolicy('{"Version":"2012-10-17","Statement":[{"Effect":"Allow","NotPrincipal":"*","Action":"s3:*","Resource":"*"}]}')).toThrow(/NotPrincipal/)
+    expect(() => iam.parsePolicy('{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:*","Resource":"*","Condition":{"IpMatches":{"aws:SourceIp":"1.2.3.4/32"}}}]}')).toThrow(/not a condition operator/)
+  })
+  it('applies NotAction, conditions, permissions boundaries and SCPs to users', () => {
+    let s = iam.createUser(empty(), 'dev', false, 0)
+    const add = (name: string, statement: object) => { s = iam.createPolicyJson(s, name, JSON.stringify({ Version: '2012-10-17', Statement: [statement] }), 0) }
+    add('office', { Effect: 'Allow', NotAction: 'iam:*', Resource: '*', Condition: { IpAddress: { 'aws:SourceIp': '203.0.113.0/24' } } })
+    add('limit', { Effect: 'Allow', Action: ['s3:*', 'ec2:*'], Resource: '*' })
+    s = iam.updateUser(s, 'dev', { policies: ['office'] }, 0)
+    expect(iam.evaluate(s, 'dev', 'sqs:SendMessage').allowed).toBe(true)
+    expect(iam.evaluate(s, 'dev', 'iam:CreateUser').allowed).toBe(false)
+    expect(iam.evaluate(s, 'dev', 's3:GetObject', '*', false, { 'aws:SourceIp': '198.51.100.1' }).allowed).toBe(false)
+    s = iam.updateUser(s, 'dev', { boundary: 'limit' }, 0)
+    expect(iam.evaluate(s, 'dev', 'sqs:SendMessage').reason).toMatch(/boundary/)
+    expect(() => iam.deletePolicy(s, 'limit', 0)).toThrow(/DeleteConflict/)
+    s = { ...s, items: [{ id: 'self', kind: 'org-self', name: 'this-account', created: 0, state: 'active', logs: [], d: { scps: ['full', 'small'], ou: '' } }] }
+    const root = { kind: 'root', name: 'root' } as any
+    expect(iam.decide(s, root, 'ec2:RunInstances', '*', { 'ec2:InstanceType': 'm5.large' }).reason).toMatch(/SCP/)
+    expect(iam.decide(s, root, 'ec2:RunInstances', '*', { 'ec2:InstanceType': 't3.micro' }).allowed).toBe(true)
   })
   it('limits, checks and disables access keys', () => {
     let s = iam.createUser(empty(), 'cli', false, 0)

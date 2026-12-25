@@ -195,7 +195,7 @@ export function parseBucketPolicy(bucket: string, text: string): BucketStatement
     need(t.Effect === 'Allow' || t.Effect === 'Deny', 'Effect must be Allow or Deny.')
     need(t.Principal !== undefined, 'MalformedPolicy: a bucket policy needs a Principal, because it is attached to a resource.')
     const principals = [typeof t.Principal === 'string' ? t.Principal : t.Principal?.AWS].flat(), actions = [t.Action].flat(), resources = [t.Resource].flat()
-    need((typeof t.Principal === 'string' || Object.keys(t.Principal ?? {}).join() === 'AWS') && principals.length && principals.every(p => p === '*' || (typeof p === 'string' && p.startsWith(`arn:aws:iam::${ACCOUNT}:`))), `Principal must be "*" or {"AWS": "arn:aws:iam::${ACCOUNT}:user/name"}.`)
+    need((typeof t.Principal === 'string' || Object.keys(t.Principal ?? {}).join() === 'AWS') && principals.length && principals.every(p => p === '*' || (typeof p === 'string' && /^arn:aws:iam::(123456789012|210987654321):/.test(p))), `Principal must be "*" or {"AWS": "arn:aws:iam::${ACCOUNT}:user/name"}. Account 210987654321 is the practice partner.`)
     need(actions.length && actions.every(a => typeof a === 'string' && /^s3:[A-Za-z*?]+$/.test(a)), 'MalformedPolicy: actions must be S3 actions such as s3:GetObject.')
     need(resources.length && resources.every(r => r === arn || (typeof r === 'string' && r.startsWith(arn + '/'))), `MalformedPolicy: Resource must be ${arn} or ${arn}/*.`)
     for (const a of actions) if (!/[*?]/.test(a)) need(resources.some(r => (r !== arn) === /Object/.test(a)), `MalformedPolicy: ${a} does not apply to any resource in the statement. ${/Object/.test(a) ? `Use ${arn}/* for object actions.` : `Use ${arn} for bucket actions.`}`)

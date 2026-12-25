@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { empty, type State } from './model'
-import { authorize, decide } from './sim/iam'
+import { authorize, decide, markUsed, type Context } from './sim/iam'
 import { upgrade } from './sim/network'
 import { tickAll } from './sim/tick'
 
@@ -38,11 +38,11 @@ export const clearErrors = () => flashes.set(flashes.get().filter(f => !f.bad))
 export const clearFlashes = () => flashes.set([])
 
 /** Runs a change as the signed-in identity. Returns an error message, or '' on success. */
-export function run(change: (s: State) => State, action?: string, resource?: string): string {
+export function run(change: (s: State) => State, action?: string, resource?: string, extra?: Context): string {
   try {
     const s = cloud.get()
-    if (action) authorize(s, action, resource)
-    cloud.set(change(s))
+    if (action) authorize(s, action, resource, s.session, extra)
+    cloud.set(change(action ? markUsed(s, action) : s))
     return ''
   } catch (e) { return (e as Error).message }
 }

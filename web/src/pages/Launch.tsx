@@ -28,7 +28,7 @@ export default function Launch({ state, preset }: { state: State; preset?: strin
           hibernation: d.has('hibernation'), protect: d.has('protect'), placement: text(d, 'placement') || undefined, partition: text(d, 'partition') ? num(d, 'partition') : undefined,
           tenancy: tenancy === 'dedicated' ? 'dedicated' : tenancy ? 'host' : undefined, hostId: tenancy.startsWith('h-') ? tenancy : undefined,
         }
-        const error = run(s => (spot ? requestSpot(s, input, { persistent: false, onInterrupt: 'terminate' }) : launchInstances(s, input)), spot ? 'ec2:RequestSpotInstances' : 'ec2:RunInstances')
+        const error = run(s => (spot ? requestSpot(s, input, { persistent: false, onInterrupt: 'terminate' }) : launchInstances(s, input)), spot ? 'ec2:RequestSpotInstances' : 'ec2:RunInstances', '*', { 'ec2:InstanceType': type })
         if (!error) { notify(spot ? 'Spot request created.' : 'Launch started.'); go('ec2') }
         return error
       }}>
