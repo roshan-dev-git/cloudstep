@@ -94,7 +94,7 @@ try{check(f.size<=200000,'Use a text file under 200 KB');let k=path(f.name),v=aw
 }
 const services={
 sts:'get-caller-identity',configure:'list get',s3:'ls mb cp rm rb',s3api:'list-buckets create-bucket head-bucket list-objects-v2 get-bucket-versioning put-bucket-versioning put-object get-object head-object',
-ec2:'describe-instances describe-vpcs describe-subnets describe-security-groups describe-key-pairs describe-volumes describe-regions create-vpc create-subnet create-security-group authorize-security-group-ingress start-instances stop-instances run-instances create-key-pair',
+ec2:'describe-instances describe-vpcs describe-subnets describe-security-groups describe-key-pairs describe-volumes describe-regions create-vpc create-subnet create-security-group authorize-security-group-ingress start-instances stop-instances reboot-instances terminate-instances run-instances create-key-pair',
 iam:'list-roles list-users list-groups get-role',lambda:'list-functions',sqs:'list-queues',sns:'list-topics',rds:'describe-db-instances',dynamodb:'list-tables',cloudformation:'list-stacks',cloudwatch:'describe-alarms',ecs:'list-clusters',eks:'list-clusters'}
 const builtins='help clear pwd ls cd mkdir touch cat echo rm cp mv whoami date env export unset history head tail grep wc aws'.split(' ')
 const help='Cloudstep Bash simulation · ap-south-1\n'+builtins.join(' ')+'\nUse aws help or aws <service> help. Tab completes commands and local paths.\nSupports quotes, $variables, simple $(commands), >, >> and pipes.\n↑ ↓ history · Ctrl+C cancel · Ctrl+L clear. Home is shared between tabs.\nNo network, real credentials, package installs or native programs.'
@@ -128,7 +128,7 @@ else pos.push(k)
 let [svc,op,x,y]=pos,opt=k=>opts.get(k),req=k=>opt(k)||fail('Missing required parameter --'+k)
 if(!svc||svc==='help'||svc==='--help')return 'AWS CLI · supported services\n'+Object.keys(services).join('  ')+'\nTry aws ec2 help'
 check(Object.hasOwn(services,svc),'Unsupported service. Run aws help.')
-const flags={'create-vpc':'cidr-block tag-specifications','create-subnet':'vpc-id cidr-block availability-zone tag-specifications','create-security-group':'group-name description vpc-id','authorize-security-group-ingress':'group-id protocol port cidr','create-key-pair':'key-name','run-instances':'image-id subnet-id security-group-ids key-name instance-type count tag-specifications','start-instances':'instance-ids','stop-instances':'instance-ids','describe-instances':'instance-ids','describe-vpcs':'vpc-ids','describe-subnets':'subnet-ids','describe-security-groups':'group-ids','get-role':'role-name','head-bucket':'bucket','list-objects-v2':'bucket prefix','create-bucket':'bucket create-bucket-configuration','get-bucket-versioning':'bucket','put-bucket-versioning':'bucket versioning-configuration','get-object':'bucket key','head-object':'bucket key','put-object':'bucket key body'}
+const flags={'create-vpc':'cidr-block tag-specifications','create-subnet':'vpc-id cidr-block availability-zone tag-specifications','create-security-group':'group-name description vpc-id','authorize-security-group-ingress':'group-id protocol port cidr','create-key-pair':'key-name','run-instances':'image-id subnet-id security-group-ids key-name instance-type count tag-specifications','start-instances':'instance-ids','stop-instances':'instance-ids','reboot-instances':'instance-ids','terminate-instances':'instance-ids','describe-instances':'instance-ids','describe-vpcs':'vpc-ids','describe-subnets':'subnet-ids','describe-security-groups':'group-ids','get-role':'role-name','head-bucket':'bucket','list-objects-v2':'bucket prefix','create-bucket':'bucket create-bucket-configuration','get-bucket-versioning':'bucket','put-bucket-versioning':'bucket versioning-configuration','get-object':'bucket key','head-object':'bucket key','put-object':'bucket key body'}
 if(x==='help'&&Object.hasOwn(flags,op))return 'Training flags for '+op+': '+flags[op].split(' ').map(f=>'--'+f).join(' ')+(op==='run-instances'?'\nUse --image-id ami-lab-linux, one subnet and one security group.':'')
 if(!op||op==='help'||x==='help')return 'aws '+svc+' <operation>\n'+services[svc].split(' ').join('\n')
 check(services[svc].split(' ').includes(op),'Unsupported operation. Try aws '+svc+' help')
@@ -202,9 +202,10 @@ obj={Subnet:sub(add('s',{name:label,vpc:v.id,cidr:c,az,route:'Local only'}))};br
 case 'create-key-pair':{let name=req('key-name');check(/^[\w.-]+$/.test(name)&&!A.keys.some(k=>k.name===name),'Choose a unique key name');let k={id:'key-'+(++C.seq),name,algo:'RSA',format:'pem'};A.keys.push(k);obj={KeyName:name,KeyPairId:k.id,KeyMaterial:'SIMULATED KEY ONLY'};break}
 case 'create-security-group':{let v=resource('v',req('vpc-id')),name=req('group-name');req('description');check(!C.g.some(g=>g.vpc===v.id&&g.name===name),'Group already exists in this VPC');obj={GroupId:add('g',{name,vpc:v.id,rules:[]}).id};break}
 case 'authorize-security-group-ingress':{let g=resource('g',req('group-id')),port=req('port'),src=req('cidr');check(req('protocol')==='tcp'&&/^\d+$/.test(port)&&+port>0&&port<=65535&&cidr(src),'Provide TCP, one valid port and an aligned CIDR');check(!g.rules.some(x=>x.port===port&&x.src===src),'Duplicate rule');g.rules.push({port,src});obj={Return:true};break}
-case 'start-instances':case 'stop-instances':{let e=resource('e',req('instance-ids')),old=e.state,start=op.startsWith('start');e.state=start?'Running':'Stopped';obj={[start?'StartingInstances':'StoppingInstances']:[{InstanceId:e.id,PreviousState:{Name:old.toLowerCase()},CurrentState:{Name:e.state.toLowerCase()}}]};break}
+case 'start-instances':case 'stop-instances':case 'reboot-instances':case 'terminate-instances':{let e=resource('e',req('instance-ids')),old=e.state,verb=op.split('-')[0],problem=window.ec2Act(e,verb);check(!problem,problem);obj=verb==='reboot'?{}:{[{start:'StartingInstances',stop:'StoppingInstances',terminate:'TerminatingInstances'}[verb]]:[{InstanceId:e.id,PreviousState:{Name:old.toLowerCase()},CurrentState:{Name:e.state.toLowerCase()}}]};break}
 case 'run-instances':{
 let s=resource('s',req('subnet-id')),g=resource('g',req('security-group-ids')),key=A.keys.find(k=>k.name===opt('key-name')),image=req('image-id')
+check(!opt('instance-type')||sizes.some(z=>z[0]===opt('instance-type')&&z[3]==='x86_64'),'InvalidParameterValue · use '+sizes.filter(z=>z[3]==='x86_64').map(z=>z[0]).join(', '))
 check(g.vpc===s.vpc,'Security group and subnet must share a VPC')
 check(!opt('key-name')||key,'Unknown key. Use aws ec2 create-key-pair --key-name demo')
 check(image==='ami-lab-linux'&&(!opt('count')||opt('count')==='1'),'This exercise supports --image-id ami-lab-linux and one instance per launch')
@@ -212,7 +213,7 @@ let [n,end]=cidr(s.cidr),ip
 for(n+=4;n<end;n++){let test=[24,16,8,0].map(j=>(n>>>j)&255).join('.');if(!C.e.some(e=>e.sub===s.id&&e.privateIP===test)){ip=test;break}}
 check(ip,'Subnet exhausted')
 let e=add('e',{name:label,ami:images[0][1],arch:'x86_64',size:opt('instance-type')||'t3.micro',sub:s.id,group:g.id,pub:'Disabled',role:'',http:'Stopped',state:'Running',tags:[],key:key?.id||'',login:'ec2-user',privateIP:ip,protect:'Disabled',monitor:'Disabled',metadata:'Required',userData:''})
-A.disks.push({id:'vol-'+(++C.seq),owner:e.id,root:true,gib:8,type:'gp3',enc:'Enabled',az:s.az,iops:3000,keep:false});obj={Instances:[instance(e)]};break}
+A.disks.push({id:'vol-'+(++C.seq),owner:e.id,root:true,gib:8,type:'gp3',enc:'Enabled',az:s.az,iops:3000,keep:false});window.ec2Pending(e);obj={Instances:[instance(e)]};break}
 }
 if(!op.startsWith('describe'))change(op)
 }else if(svc==='iam'){
