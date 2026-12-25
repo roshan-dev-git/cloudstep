@@ -42,12 +42,12 @@ export default function ServicePage({ state, service, page }: { state: State; se
         <Table head={['Name', 'State', ...columns]} empty={`No ${kind.many.toLowerCase()} yet. Create one below.`} rows={list.map(i => ({ key: i.id, selected: i === item, onClick: () => { setPicked(i.id); setResult(undefined) }, cells: [<button className="link">{i.name}</button>, <Status value={i.state} />, ...facts(i).slice(0, 3).map(([, v]) => v || '–')] }))} />
       </Panel>
       {item && <Panel title={item.name} actions={<>
-        {buttons.map(a => <button key={a.label} disabled={item.state === 'creating'} onClick={() => { if (a.danger && !confirm(a.danger)) return; const e = act(a, {}); if (e) notify(e, true) }}>{a.label}</button>)}
+        {buttons.map(a => <button key={a.label} disabled={item.state === 'creating' || item.state === 'deleting'} onClick={() => { if (a.danger && !confirm(a.danger)) return; const e = act(a, {}); if (e) notify(e, true) }}>{a.label}</button>)}
         <button onClick={() => { if (confirm(`Delete ${item.name}?`)) { perform(`${item.name} deleted.`, s => deleteItem(s, item.id), `${service.prefix}:Delete${kind.one.replace(/[^A-Za-z0-9]/g, '')}`); setResult(undefined) } }}>Delete</button></>}>
         <Facts items={[['ID', item.id], ...facts(item)]} />
         {(kind.tables?.(item, state, now) ?? []).map(([title, rows, empty]) => <div key={title}><h3>{title}</h3><Rows rows={rows} empty={empty} /></div>)}
         {result?.id === item.id && <div className="path result" role="status"><h3>Result: {result.label}</h3>{typeof result.out === 'string' ? <pre className="code">{result.out}</pre> : <Rows rows={result.out} empty="No results." />}</div>}
-        {item.state === 'creating' ? <p className="muted">Creating. This takes a few seconds here and longer in AWS.</p> : forms.map((a, n) => (
+        {item.state === 'deleting' ? <p className="muted">Deleting. Servers must stop before their network goes away.</p> : item.state === 'creating' ? <p className="muted">Creating. This takes a few seconds here and longer in AWS.</p> : forms.map((a, n) => (
           <details key={item.id + a.label} className="act" open={n === 0}><summary>{a.label}</summary>
             <Form keep submit={a.label} onSubmit={d => act(a, values(d, a.fields!))}>{a.fields!.map(f => <Input key={f.name} f={f} state={state} item={item} />)}</Form>
           </details>))}

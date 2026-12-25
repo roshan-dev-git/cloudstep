@@ -166,6 +166,8 @@ function terminal(real: Host, id: string, root: boolean, leave: () => boolean, h
       case 'mkfs': case 'mkfs.xfs': case 'mkfs.ext4': { admin(op); const d = device(a.find(x => x.startsWith('/dev/'))); need(d !== '/dev/xvda', d + ' is mounted; will not make a filesystem here!'); need(!guest().formatted.includes(d) || a.includes('-f'), d + ' already has a filesystem. Use -f to erase it.'); set({ formatted: [...new Set([...guest().formatted, d])] }); return 'Filesystem created on ' + d }
       case 'mount': {
         if (!a.length || a[0] === '-a') return Object.entries(guest().mounts).map(([d, p]) => `${d} on ${p}`).join('\n')
+        const fsx = /^(fsx-[\w-]+)\.fsx\./.exec(a.find(x => x.includes('.fsx.')) ?? '')?.[1]
+        if (fsx) { admin(op); const at = pathOf(term, a.at(-1)!), x = host.get().items.find(y => y.id === fsx); need(x, 'mount: failed to resolve the file system.'); need(x!.d.type !== 'windows', 'mount error: this file system uses SMB. Connect to it from Windows.'); need(guest().dirs.includes(at), `mount: ${at}: mount point does not exist.`); set({ mounts: { ...guest().mounts, [fsx]: at }, files: { ...guest().files, ...Object.fromEntries(Object.entries<string>(x!.d.data ?? {}).map(([k, v]) => [at + '/' + k, v])) } }); return '' }
         admin(op); const d = device(a[0]), p = pathOf(term, a[1] ?? ''); need(guest().formatted.includes(d), `mount: ${p}: wrong fs type. Create one with mkfs -t xfs ${d}`); need(guest().dirs.includes(p), `mount: ${p}: mount point does not exist.`)
         set({ mounts: { ...guest().mounts, [d]: p } }); return ''
       }

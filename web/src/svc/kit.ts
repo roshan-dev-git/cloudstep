@@ -19,7 +19,7 @@ export interface Kind {
   facts?: (i: Item, s: State, now: number) => [string, string | number | undefined][]
   tables?: (i: Item, s: State, now: number) => [title: string, rows: Row[], empty?: string][]
   acts?: Act[]; tick?: (c: Ctx, i: Item) => void; /** Handles an event from another service. Returns what happened. */ receive?: (c: Ctx, i: Item, event: any) => string
-  /** Runs before deletion and throws when something still depends on the item. */ remove?: (c: Ctx, i: Item) => void
+  /** Runs before deletion and throws when something still depends on the item. True keeps the item for now, because its deletion takes time. */ remove?: (c: Ctx, i: Item) => boolean | void
   names?: RegExp; seed?: string
 }
 export interface Service { key: string; name: string; group: string; about: string; prefix: string; kinds: Kind[]; notBuilt?: string }
@@ -116,13 +116,15 @@ export function createItem(s: State, kind: Kind, v: V, now = Date.now()): State 
 export function runAct(s: State, id: string, act: Act, v: V, now = Date.now()): { state: State; out?: Out } {
   const c = new Ctx(s, now), item = c.get(id, 'This resource no longer exists.')
   need(!act.when || act.when(item, s), 'This action does not apply now.')
+  need(item.state !== 'deleting', 'This resource is being deleted.')
   const before = c.s, out = act.run(c, item, v) ?? undefined
   if (c.s !== before) c.log(`${act.label.replace(/[^A-Za-z0-9]/g, '')} ${item.name}`)
   return { state: c.s, out }
 }
 export function deleteItem(s: State, id: string, now = Date.now()): State {
   const c = new Ctx(s, now), i = c.get(id), kind = KINDS.get(i.kind)
-  kind?.remove?.(c, i); c.drop(id); c.log(`Delete${kind?.one.replace(/[^A-Za-z0-9]/g, '')} ${i.name}`)
+  if (!kind?.remove?.(c, i)) c.drop(id)
+  c.log(`Delete${kind?.one.replace(/[^A-Za-z0-9]/g, '')} ${i.name}`)
   return c.s
 }
 export function tickItems(s: State, now = Date.now()): State {

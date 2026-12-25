@@ -77,7 +77,7 @@ export const TYPES: Record<string, Type> = {
     gone: (s, m) => !s.buckets.some(b => b.name === m.id), drop: (c, m) => { if (c.s.buckets.some(b => b.name === m.id)) c.core((s, now) => deleteBucket(s, m.id, now)) },
   },
   'AWS::S3::BucketPolicy': { make: (c, p) => { c.core((s, now) => setBucketPolicy(s, p.Bucket, policyText(p.PolicyDocument), now)); return { id: p.Bucket, name: 'policy of ' + p.Bucket } }, drop: (c, m) => { if (c.s.buckets.some(b => b.name === m.id)) c.core((s, now) => setBucketPolicy(s, m.id, '', now)) } },
-  'AWS::RDS::DBInstance': { make: (c, p, name) => { const group = must(c.s.groups, g => g.id === p.VPCSecurityGroups?.[0], 'Set VPCSecurityGroups to a security group.'), id = p.DBInstanceIdentifier ?? name, v = added(c, (s, now) => createDatabase(s, { id, engine: ENGINE[str(p.Engine, 'mysql').toLowerCase()] ?? p.Engine, size: p.DBInstanceClass ?? 'db.t3.micro', storage: Number(p.AllocatedStorage ?? 20), maxStorage: Number(p.MaxAllocatedStorage ?? 0), multiAz: yes(p.MultiAZ), vpcId: group.vpcId, groupId: group.id, isPublic: yes(p.PubliclyAccessible), encrypted: yes(p.StorageEncrypted), backupDays: Number(p.BackupRetentionPeriod ?? 1), protect: yes(p.DeletionProtection) } as any, now), s => s.databases); return { id: v.id, name: v.id, attrs: { 'Endpoint.Address': `${v.id}.${'cloudstep'}.ap-south-1.rds.amazonaws.com`, 'Endpoint.Port': /postgres/i.test(v.engine) ? '5432' : '3306' } } }, ...listed(s => s.databases, (s, id, now) => deleteDatabase(s, id, '', now)) },
+  'AWS::RDS::DBInstance': { make: (c, p, name) => { const group = must(c.s.groups, g => g.id === p.VPCSecurityGroups?.[0], 'Set VPCSecurityGroups to a security group.'), id = p.DBInstanceIdentifier ?? name, v = added(c, (s, now) => createDatabase(s, { id, engine: ENGINE[str(p.Engine, 'mysql').toLowerCase()] ?? p.Engine, size: p.DBInstanceClass ?? 'db.t3.micro', storage: Number(p.AllocatedStorage ?? 20), maxStorage: Number(p.MaxAllocatedStorage ?? 0), multiAz: yes(p.MultiAZ), vpcId: group.vpcId, groupId: group.id, isPublic: yes(p.PubliclyAccessible), encrypted: yes(p.StorageEncrypted), backupDays: Number(p.BackupRetentionPeriod ?? 1), protect: yes(p.DeletionProtection) } as any, now), s => s.databases); return { id: v.id, name: v.id, attrs: { 'Endpoint.Address': v.endpoint, 'Endpoint.Port': /postgres/i.test(v.engine) ? '5432' : '3306' } } }, ...listed(s => s.databases, (s, id, now) => deleteDatabase(s, id, '', now)) },
   'AWS::EFS::FileSystem': { make: (c, p, name) => { const v = added(c, (s, now) => createFileSystem(s, { name, oneZone: false, performance: 'generalPurpose', throughput: p.ThroughputMode ?? 'bursting', encrypted: p.Encrypted === undefined || yes(p.Encrypted), iaDays: 0 } as any, now), s => s.fileSystems); return { id: v.id, name } }, ...listed(s => s.fileSystems, deleteFileSystem) },
   'AWS::IAM::Role': { make: (c, p, name) => { const n = p.RoleName ?? name; for (const x of p.Policies ?? []) c.core((s, now) => createPolicyJson(s, x.PolicyName, policyText(x.PolicyDocument), now)); c.core((s, now) => createRole(s, n, principal(p.AssumeRolePolicyDocument), [...(p.ManagedPolicyArns ?? []).map(roleName), ...(p.Policies ?? []).map((x: any) => x.PolicyName)], now)); return { id: n, name: n, attrs: { Arn: roleArn(n), RoleId: n, own: (p.Policies ?? []).map((x: any) => x.PolicyName) } } }, gone: (s, m) => !s.roles.some(r => r.name === m.id), drop: (c, m) => { if (c.s.roles.some(r => r.name === m.id)) c.core((s, now) => deleteRole(s, m.id, now)); for (const x of m.attrs?.own ?? []) c.core((s, now) => deletePolicy(s, x, now)) } },
   'AWS::IAM::InstanceProfile': { make: (_c, p) => ({ id: roleName(p.Roles?.[0]), name: roleName(p.Roles?.[0]) }), drop: () => {} },
@@ -111,7 +111,7 @@ export const TYPES: Record<string, Type> = {
       need(o, 'TemplateURL must be the address of a template in one of your buckets, such as https://my-bucket.s3.amazonaws.com/network.yaml.')
       need(c.depth < 4, 'Too many nested stacks.'); c.depth++
       try { const child = makeItem(c, 'stack', name, { template: o!.body, params: Object.entries(p.Parameters ?? {}).map(([k, x]) => `${k}=${x}`).join('\n') }); return { id: child.id, name: child.name, attrs: Object.fromEntries(Object.entries(child.d.outputs).map(([k, x]) => ['Outputs.' + k, x])) } } finally { c.depth-- }
-    }, gone: (s, m) => !s.items.some(i => i.id === m.id), drop: (c, m) => { const i = c.find(m.id); if (i) { kindOf('stack')!.remove!(c, i); c.drop(i.id) } },
+    }, gone: (s, m) => !s.items.some(i => i.id === m.id), drop: (c, m) => { const i = c.find(m.id); if (i && !kindOf('stack')!.remove!(c, i)) c.drop(i.id) },
   },
 }
 const ENGINE: Record<string, string> = { mysql: 'MySQL', postgres: 'PostgreSQL', mariadb: 'MariaDB', 'sqlserver-ex': 'SQL Server', 'sqlserver-se': 'SQL Server', 'oracle-se2': 'Oracle', 'oracle-ee': 'Oracle', 'db2-se': 'Db2' }
@@ -223,6 +223,17 @@ function custom(w: World, logical: string, r: any, body: string): Made {
 export function unmake(c: Ctx, m: Made) {
   if (m.keep) return
   if (Object.hasOwn(TYPES, m.type)) TYPES[m.type].drop(c, m); else API.lambda.Invoke(c, { FunctionName: m.id.split(':').pop(), Payload: JSON.stringify({ RequestType: 'Delete', LogicalResourceId: m.logical }) })
+}
+/** Deletes resources in reverse order. Returns those that must wait, for example until servers have stopped. */
+export function unwind(c: Ctx, made: Made[]): Made[] {
+  const left: Made[] = []; let problem = ''
+  for (const m of [...made].reverse()) { const before = c.s; try { unmake(c, m) } catch (e) { c.s = before; left.unshift(m); problem ||= (e as Error).message } }
+  need(!left.length || c.s.asgs.some(a => a.deleting) || c.s.instances.some(i => i.state === 'shutting-down' || i.state === 'stopping') || c.list('stack').some(x => x.state === 'deleting'), problem)
+  return left
+}
+export function removeStack(c: Ctx, id: string): boolean {
+  const left = unwind(c, c.get(id).d.made); if (!left.length) return false
+  c.patch(id, { made: left }); c.s = { ...c.s, items: c.s.items.map(x => (x.id === id ? { ...x, state: 'deleting' } : x)) }; return true
 }
 export const isGone = (s: State, m: Made) => !!TYPES[m.type]?.gone?.(s, m)
 export function outputs(w: World, x: any): { outputs: Record<string, string>; exports: Record<string, string> } {
