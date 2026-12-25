@@ -1,15 +1,18 @@
 // CloudShell engine, moved from cloudshell.js. It only runs the simulated commands listed here.
 // Nothing executes on a computer and nothing contacts AWS.
-import { AMIS, AZS, SHELL_HOME, TYPES, act, addRule, createKeyPair, createSecurityGroup, createSubnet, createVpc, launch, must, need, type Instance, type SecurityGroup, type Shell, type State, type Subnet, type Vpc } from '../model'
+import { AMIS, AZS, SHELL_HOME, TYPES, addRule, createKeyPair, createSecurityGroup, createSubnet, createVpc, must, need, type Instance, type SecurityGroup, type Shell, type State, type Subnet, type Vpc } from '../model'
 import { arnOf, authorize, createAccessKey, createUser, deleteAccessKey, deleteUser, keyIdentity, roleArn, setKeyActive, updateUser, userArn, ACCOUNT, policies, type Session } from './iam'
 import { attachVolume, createSnapshot, createVolume, deleteSnapshot, deleteVolume, detachVolume, type VolumeType } from './storage'
 import * as net from './network'
 import { classOf, createBucket, deleteBucket, deleteObject, isArchived, presign, putObject, readObject, restoreObject, setBlockPublic, setBucketPolicy, setVersioning, setWebsite, type StorageClass } from './s3'
+import { launchInstances, power } from './compute'
 import { targetHealth, updateAsg, members } from './balancing'
 import { createDbSnapshot, rebootDatabase, startDatabase, stopDatabase } from './rds'
 
 export const REGION = 'ap-south-1'
-export interface Term { cwd: string; env: Record<string, string>; lines: [string, '' | 'note' | 'bad' | 'prompt'][]; code: number; keyId: string; secret: string }
+export interface Term { cwd: string; env: Record<string, string>; lines: [string, '' | 'note' | 'bad' | 'prompt'][]; code: number; keyId: string; secret: string; /** Home folder of a session outside CloudShell. It may use the whole disk. */ home?: string
+  /** Handles commands before the shell does. Undefined passes the command on. */ extra?: (op: string, args: string[], input: string) => string | undefined
+  /** Throws when the user may not write here. */ guard?: (path: string) => void; label?: () => string }
 /** Reads and writes the simulator state. */
 export interface Host { get: () => State; set: (next: State) => void; confirm: (question: string) => boolean }
 
@@ -17,7 +20,7 @@ export const newTerm = (): Term => ({
   cwd: SHELL_HOME, env: { HOME: SHELL_HOME, USER: 'cloudshell-user', AWS_REGION: REGION, AWS_DEFAULT_REGION: REGION }, code: 0, keyId: '', secret: '',
   lines: [['Welcome to CloudShell · Cloudstep training account\nType help for commands or choose Practice for a guided lab. Use sample data only.', 'note']],
 })
-export const prompt = (t: Term) => t.cwd.replace(SHELL_HOME, '~') + ' $'
+export const prompt = (t: Term) => t.label?.() ?? t.cwd.replace(SHELL_HOME, '~') + ' $'
 
 export const LABS: Record<string, string[]> = {
   'Store a file in S3': ['aws sts get-caller-identity', 'export BUCKET=cloudstep-practice-42', 'aws s3 mb s3://$BUCKET', 'echo "hello from CloudShell" > hello.txt', 'aws s3 cp hello.txt s3://$BUCKET/hello.txt', 'aws s3 ls s3://$BUCKET', 'aws s3 cp s3://$BUCKET/hello.txt -'],
@@ -87,13 +90,13 @@ const HELP = `Cloudstep Bash simulation · ${REGION}\n${BUILTINS.join(' ')}\nUse
 
 const fail = (message: string): never => { throw new Error(message) }
 export const baseName = (k: string) => k.split('/').pop()!
-export const parentOf = (k: string) => k.slice(0, k.lastIndexOf('/'))
+export const parentOf = (k: string) => k.slice(0, k.lastIndexOf('/')) || '/'
 const bytes = (text: string) => new TextEncoder().encode(text).length
 export function pathOf(t: Term, s: string): string {
-  const parts: string[] = [], full = s.startsWith('/') ? s : s === '~' || s.startsWith('~/') ? SHELL_HOME + s.slice(1) : t.cwd + '/' + s
+  const parts: string[] = [], full = s.startsWith('/') ? s : s === '~' || s.startsWith('~/') ? (t.home ?? SHELL_HOME) + s.slice(1) : t.cwd + '/' + s
   for (const p of full.split('/')) if (p === '..') parts.pop(); else if (p && p !== '.') parts.push(p)
   const k = '/' + parts.join('/')
-  need(k === SHELL_HOME || k.startsWith(SHELL_HOME + '/'), 'Simulator file access is limited to ' + SHELL_HOME)
+  need(t.home || k === SHELL_HOME || k.startsWith(SHELL_HOME + '/'), 'Simulator file access is limited to ' + SHELL_HOME)
   return k
 }
 const setShell = (h: Host, change: Partial<Shell>) => { const s = h.get(); h.set({ ...s, shell: { ...s.shell, ...change } }) }
@@ -368,7 +371,7 @@ function ec2(op: string, h: Host, opt: (k: string) => string | undefined, req: (
       apply(v => addRule(v, req('group-id'), Number(req('port')), opt('source-group') ?? req('cidr'))); return { Return: true }
     case 'start-instances': case 'stop-instances': case 'reboot-instances': case 'terminate-instances': {
       const verb = op.split('-')[0] as 'start' | 'stop' | 'reboot' | 'terminate', id = req('instance-ids'), old = must(s.instances, i => i.id === id, 'Resource not found: ' + id)
-      apply(v => act(v, id, verb))
+      apply(v => power(v, id, verb))
       return verb === 'reboot' ? {} : { [{ start: 'StartingInstances', stop: 'StoppingInstances', terminate: 'TerminatingInstances' }[verb]]: [{ InstanceId: id, PreviousState: { Name: old.state }, CurrentState: { Name: h.get().instances.find(i => i.id === id)!.state } }] }
     }
     case 'run-instances': {
@@ -377,7 +380,7 @@ function ec2(op: string, h: Host, opt: (k: string) => string | undefined, req: (
       need(image === 'ami-lab-linux' || s.images.some(m => m.id === image), 'Use --image-id ami-lab-linux or one of your own AMI IDs')
       need(!opt('key-name') || s.keyPairs.some(k => k.name === opt('key-name')), 'Unknown key. Use aws ec2 create-key-pair --key-name demo')
       const count = Number(opt('count') ?? 1)
-      apply(v => launch(v, { name: label, type, ami: image === 'ami-lab-linux' ? AMIS[0] : image, subnetId: req('subnet-id'), allowSsh: false, allowHttp: false, count, groupId: req('security-group-ids'), key: opt('key-name'), autoPublic: opt('associate-public-ip-address') ? true : opt('no-associate-public-ip-address') ? false : undefined }))
+      apply(v => launchInstances(v, { name: label, type, ami: image === 'ami-lab-linux' ? AMIS[0] : image, subnetId: req('subnet-id'), allowSsh: false, allowHttp: false, count, groupId: req('security-group-ids'), key: opt('key-name'), autoPublic: opt('associate-public-ip-address') ? true : opt('no-associate-public-ip-address') ? false : undefined }))
       return { Instances: h.get().instances.slice(-count).map(instance) }
     }
     case 'create-volume': {
@@ -402,6 +405,7 @@ function tokenize(t: Term, h: Host, line: string, depth: number): Token[] {
     if (quote && c === quote) { quote = ''; continue }
     if (!quote && (c === '"' || c === "'")) { quote = c; active = true; continue }
     if (!quote && /\s/.test(c)) { flush(); continue }
+    if (!quote && line.startsWith('&&', i)) { flush(); list.push({ op: ';' }); i++; continue }
     if (!quote && '|>;'.includes(c)) {
       flush()
       if (c === '>' && line[i + 1] === '>') { c = '>>'; i++ }
@@ -427,6 +431,8 @@ function tokenize(t: Term, h: Host, line: string, depth: number): Token[] {
 function command(t: Term, h: Host, args: string[], input: string): string {
   const [op, ...a] = args, [x, y] = a, lines = (v: string) => v.replace(/\n$/, '').split('\n'), path = (v: string) => pathOf(t, v), shell = () => h.get().shell
   if (!op) return ''
+  const own = t.extra?.(op, a, input), target = (v: string) => { const k = path(v); t.guard?.(k); return k }
+  if (own !== undefined) return own
   if (op === 'export' || op.includes('=')) {
     for (const pair of op === 'export' ? a : args) {
       const i = pair.indexOf('='), k = pair.slice(0, i)
@@ -446,10 +452,10 @@ function command(t: Term, h: Host, args: string[], input: string): string {
     case 'pwd': return t.cwd
     case 'env': return Object.entries(t.env).map(([k, v]) => k + '=' + v).join('\n')
     case 'unset': delete t.env[x]; return ''
-    case 'cd': { const k = path(x || SHELL_HOME); need(isDir(h, k), 'No such directory'); t.cwd = k; return '' }
+    case 'cd': { const k = path(x || (t.home ?? SHELL_HOME)); need(isDir(h, k), 'No such directory'); t.cwd = k; return '' }
     case 'mkdir': {
       const deep = x === '-p'
-      let k = path((deep ? y : x) || '')
+      let k = target((deep ? y : x) || '')
       need(k !== SHELL_HOME, 'Supply a directory name')
       need(deep || (isDir(h, parentOf(k)) && !isDir(h, k)), 'Path exists or missing parent')
       const dirs: string[] = []
@@ -462,13 +468,13 @@ function command(t: Term, h: Host, args: string[], input: string): string {
       return [...shell().dirs, ...Object.keys(shell().files)].filter(v => parentOf(v) === k && v !== k).sort().map(v => baseName(v) + (isDir(h, v) ? '/' : '')).join('\n')
     }
     case 'cat': return a.length ? a.map(v => readFile(h, path(v))).join('') : input
-    case 'touch': need(x, 'Specify a filename'); for (const n of a) writeFile(h, path(n), '', true); return ''
-    case 'rm': { need(a.length === 1 && !x.startsWith('-'), 'Use rm filename for one local file'); const k = path(x); readFile(h, k); removeFile(h, k); return '' }
+    case 'touch': need(x, 'Specify a filename'); for (const n of a) writeFile(h, target(n), '', true); return ''
+    case 'rm': { need(a.length === 1 && !x.startsWith('-'), 'Use rm filename for one local file'); const k = target(x); readFile(h, k); removeFile(h, k); return '' }
     case 'cp': case 'mv': {
       need(x && y, 'Supply source and destination')
-      const k = path(x), dest = isDir(h, path(y)) ? path(y + '/' + baseName(k)) : path(y)
+      const k = path(x), dest = target(isDir(h, path(y)) ? y + '/' + baseName(k) : y)
       need(dest !== k, 'Same file'); writeFile(h, dest, readFile(h, k))
-      if (op === 'mv') removeFile(h, k)
+      if (op === 'mv') { t.guard?.(k); removeFile(h, k) }
       return ''
     }
     case 'grep': {
@@ -496,7 +502,7 @@ export function execute(t: Term, h: Host, line: string, depth = 0): string {
     if (token?.op === '|') { input = value; continue }
     if (token?.op?.startsWith('>')) {
       const next = tokens[++i], dest = next && next.op === undefined ? next.word : fail('Missing redirect destination')
-      writeFile(h, pathOf(t, dest), value + (value && !value.endsWith('\n') ? '\n' : ''), token.op === '>>'); continue
+      t.guard?.(pathOf(t, dest)); writeFile(h, pathOf(t, dest), value + (value && !value.endsWith('\n') ? '\n' : ''), token.op === '>>'); continue
     }
     if (value) result.push(value)
   }

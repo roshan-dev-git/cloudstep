@@ -106,9 +106,10 @@ export const Templates = ({ state }: { state: State }) => (
       <Table head={['Name', 'AMI', 'Type', 'Security group', 'Web server', 'Actions']} empty="No launch templates." rows={state.templates.map(t => ({ key: t.id, cells: [t.name, state.images.find(m => m.id === t.ami)?.name ?? t.ami, t.type, state.groups.find(g => g.id === t.groupId)?.name, t.web ? 'Yes' : 'No', <button onClick={() => { if (confirm(`Delete ${t.name}?`)) perform('Launch template deleted.', s => deleteTemplate(s, t.id), 'ec2:DeleteLaunchTemplate') }}>Delete</button>] }))} />
     </Panel>
     <Drawer title="Create launch template" open={!state.templates.length}>
-      <Form submit="Create launch template" onSubmit={d => run(s => createTemplate(s, { name: text(d, 'name'), ami: text(d, 'ami'), type: text(d, 'type'), groupId: text(d, 'group'), web: d.has('web') }), 'ec2:CreateLaunchTemplate')}>
+      <Form submit="Create launch template" onSubmit={d => run(s => createTemplate(s, { name: text(d, 'name'), ami: text(d, 'ami'), type: text(d, 'type'), groupId: text(d, 'group'), web: d.has('web'), key: text(d, 'key') || undefined, role: text(d, 'role') || undefined, userData: text(d, 'userData') || undefined }), 'ec2:CreateLaunchTemplate')}>
         <Field label="Name"><input name="name" defaultValue="web-template" /></Field><Field label="AMI"><Options name="ami" items={amiOptions(state)} /></Field><Field label="Instance type"><Options name="type" items={TYPES.map(t => [t, t])} /></Field>
-        <Field label="Security group"><Options name="group" items={state.groups.map(g => [g.id, g.name])} /></Field><Check name="web" on label="Install a web server with user data" />
+        <Field label="Security group"><Options name="group" items={state.groups.map(g => [g.id, g.name])} /></Field><Field label="Key pair"><Options name="key" none="None" items={state.keyPairs.map(k => [k.name, k.name])} /></Field><Field label="IAM role"><Options name="role" none="None" items={state.roles.filter(r => r.service === 'ec2.amazonaws.com').map(r => [r.name, r.name])} /></Field>
+        <Check name="web" on label="Start with a web server already installed" /><Field label="User data" hint="Optional script for the first boot of every instance."><textarea name="userData" rows={4} /></Field>
       </Form>
     </Drawer>
   </>

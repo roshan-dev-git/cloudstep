@@ -6,13 +6,15 @@ import type { AutoScalingGroup, LaunchTemplate, LoadBalancer, TargetGroup } from
 import type { Database, DbSnapshot } from './sim/rds'
 import type { ElasticIp, Endpoint, FlowLog, InternetGateway, NatGateway, NetworkAcl, Peering, RouteTable } from './sim/network'
 import type { Bucket } from './sim/s3'
+import type { CapacityReservation, DedicatedHost, Fleet, NetworkInterface, PlacementGroup, Reserved, SavingsPlan, SpotRequest } from './sim/compute'
+import type { Guest } from './sim/guest'
 import type { DnsRecord, HealthCheck, HostedZone } from './sim/dns'
 export type InstanceState = 'pending' | 'running' | 'stopping' | 'stopped' | 'rebooting' | 'shutting-down' | 'terminated'
 export type Action = 'start' | 'stop' | 'reboot' | 'terminate'
 export interface Rule { port: number; source: string }
 export interface Vpc { id: string; name: string; cidr: string }
 export interface Subnet { id: string; vpcId: string; name: string; cidr: string; az: string; /** Gives new instances a public address. */ autoPublic?: boolean }
-export interface SecurityGroup { id: string; vpcId: string; name: string; rules: Rule[] }
+export interface SecurityGroup { id: string; vpcId: string; name: string; rules: Rule[]; /** Outbound rules. Missing means the default rule, which allows everything. */ egress?: Rule[] }
 export interface Instance {
   id: string; name: string; type: string; ami: string; subnetId: string; groupId: string
   state: InstanceState; privateIp: string; publicIp?: string
@@ -21,6 +23,25 @@ export interface Instance {
   web?: boolean; key?: string; asg?: string
   /** False when the instance gets no automatic public address. */
   autoPublic?: boolean
+  /** Security groups beyond the first. Their rules add up. */
+  moreGroups?: string[]
+  /** IAM role in the instance profile. */
+  role?: string
+  userData?: string
+  /** The disk and software seen in a terminal session. Created at the first boot. */
+  guest?: Guest
+  /** Allows hibernation. It has to be chosen at launch. */
+  hibernation?: boolean
+  /** Stopped with its memory saved on the root volume. */
+  hibernated?: boolean
+  /** Spot request ID. */
+  spot?: string; fleet?: string
+  tenancy?: 'dedicated' | 'host'; hostId?: string
+  placement?: string; partition?: number
+  /** Physical rack, which decides what one hardware failure takes down. */
+  rack?: string
+  /** The hardware below the instance failed. Stop and start moves it to a new host. */
+  impaired?: boolean
 }
 export interface KeyPair { id: string; name: string }
 export interface Shell { files: Record<string, string>; dirs: string[]; history: string[]; done: string[] }
@@ -32,13 +53,30 @@ export interface State {
   databases: Database[]; dbSnapshots: DbSnapshot[]
   igws: InternetGateway[]; routeTables: RouteTable[]; eips: ElasticIp[]; nats: NatGateway[]; acls: NetworkAcl[]; peerings: Peering[]; endpoints: Endpoint[]; flowLogs: FlowLog[]
   zones: HostedZone[]; records: DnsRecord[]; healthChecks: HealthCheck[]
+  spotRequests: SpotRequest[]; fleets: Fleet[]; hosts: DedicatedHost[]; capacity: CapacityReservation[]; reserved: Reserved[]; savings: SavingsPlan[]
+  placements: PlacementGroup[]; enis: NetworkInterface[]
+  /** Simulated Spot price spikes: when each ends, by "type|zone". */
+  spikes: Record<string, number>
+  /** Zone where AWS has run out of spare capacity in the simulation, or ''. */
+  shortage: string
   shell: Shell
 }
 
 export const AZS = ['ap-south-1a', 'ap-south-1b', 'ap-south-1c']
-export const TYPES = ['t3.micro', 't3.small', 'm6i.large', 'c6i.large', 'c6id.large']
+export interface InstanceType { family: string; cpu: number; memory: number; network: string; /** Local instance store in GB. */ store?: number; /** Illustrative On-Demand price in US dollars per hour. */ price: number; enis: number }
+const type = (family: string, cpu: number, memory: number, price: number, network: string, enis: number, store?: number): InstanceType => ({ family, cpu, memory, price, network, enis, store })
+/** A small part of the AWS catalog. Prices are rounded examples, not a quote. */
+export const INSTANCE_TYPES: Record<string, InstanceType> = {
+  't3.micro': type('General purpose', 2, 1, 0.0104, 'Up to 5 Gbps', 2), 't2.micro': type('General purpose', 1, 1, 0.0116, 'Low to moderate', 2), 't3.small': type('General purpose', 2, 2, 0.0208, 'Up to 5 Gbps', 3), 't3.medium': type('General purpose', 2, 4, 0.0416, 'Up to 5 Gbps', 3), 't2.xlarge': type('General purpose', 4, 16, 0.1856, 'Moderate', 3),
+  'm5.large': type('General purpose', 2, 8, 0.096, 'Up to 10 Gbps', 3), 'm6i.large': type('General purpose', 2, 8, 0.096, 'Up to 12.5 Gbps', 3), 'm5.2xlarge': type('General purpose', 8, 32, 0.384, 'Up to 10 Gbps', 4), 'm5.8xlarge': type('General purpose', 32, 128, 1.536, '10 Gbps', 8), 'm5.metal': type('General purpose', 96, 384, 4.608, '25 Gbps', 15),
+  'c5.large': type('Compute optimized', 2, 4, 0.085, 'Up to 10 Gbps', 3), 'c6i.large': type('Compute optimized', 2, 4, 0.085, 'Up to 12.5 Gbps', 3), 'c6id.large': type('Compute optimized', 2, 4, 0.1008, 'Up to 12.5 Gbps', 3, 118), 'c5d.4xlarge': type('Compute optimized', 16, 32, 0.768, 'Up to 10 Gbps', 8, 400),
+  'r5.large': type('Memory optimized', 2, 16, 0.126, 'Up to 10 Gbps', 3), 'r5.16xlarge': type('Memory optimized', 64, 512, 4.032, '20 Gbps', 15), 'x1e.xlarge': type('Memory optimized', 4, 122, 0.834, 'Up to 10 Gbps', 3, 120),
+  'i3.large': type('Storage optimized', 2, 15, 0.156, 'Up to 10 Gbps', 3, 475), 'd3.xlarge': type('Storage optimized', 4, 32, 0.499, 'Up to 15 Gbps', 4, 5940),
+  'g4dn.xlarge': type('Accelerated computing', 4, 16, 0.526, 'Up to 25 Gbps', 3, 125), 'p3.2xlarge': type('Accelerated computing', 8, 61, 3.06, 'Up to 10 Gbps', 4), 'hpc6a.48xlarge': type('HPC optimized', 96, 384, 2.88, '100 Gbps', 2),
+}
+export const TYPES = Object.keys(INSTANCE_TYPES)
 /** Types with a local instance store. Its data is lost when the instance stops or terminates. */
-export const INSTANCE_STORE: Record<string, number> = { 'c6id.large': 118 }
+export const INSTANCE_STORE: Record<string, number> = Object.fromEntries(Object.entries(INSTANCE_TYPES).flatMap(([k, v]) => (v.store ? [[k, v.store]] : [])))
 export const AMIS = ['Amazon Linux 2023', 'Ubuntu Server 24.04', 'Windows Server 2022']
 export const DURATION: Partial<Record<InstanceState, number>> = { pending: 8000, stopping: 8000, rebooting: 6000, 'shutting-down': 8000 }
 export const CHECKS_MS = 12000
@@ -52,6 +90,7 @@ export const empty = (): State => ({
   databases: [], dbSnapshots: [],
   igws: [], routeTables: [], eips: [], nats: [], acls: [], peerings: [], endpoints: [], flowLogs: [],
   zones: [], records: [], healthChecks: [],
+  spotRequests: [], fleets: [], hosts: [], capacity: [], reserved: [], savings: [], placements: [], enis: [], spikes: {}, shortage: '',
   shell: { files: {}, dirs: [SHELL_HOME], history: [], done: [] },
 })
 
@@ -127,26 +166,36 @@ export function removeRule(s: State, groupId: string, rule: Rule, now = Date.now
   return log({ ...s, groups: s.groups.map(g => (g.id === groupId ? { ...g, rules: g.rules.filter(r => r.port !== rule.port || r.source !== rule.source) } : g)) }, 'RevokeSecurityGroupIngress ' + groupId, now)
 }
 export function deleteSecurityGroup(s: State, groupId: string, now = Date.now()): State {
-  const used = s.instances.some(i => i.groupId === groupId && i.state !== 'terminated') || s.loadBalancers.some(l => l.groupId === groupId) || s.databases.some(d => d.groupId === groupId)
+  const used = s.instances.some(i => groupsOf(i).includes(groupId) && i.state !== 'terminated') || s.enis.some(e => e.groupId === groupId) || s.loadBalancers.some(l => l.groupId === groupId) || s.databases.some(d => d.groupId === groupId)
     || s.templates.some(t => t.groupId === groupId) || s.endpoints.some(e => e.groupId === groupId) || s.fileSystems.some(f => f.targets.some(t => t.groupId === groupId)) || s.groups.some(g => g.id !== groupId && g.rules.some(r => r.source === groupId))
   need(!used, 'DependencyViolation: another resource still uses this security group.')
   return log({ ...s, groups: s.groups.filter(g => g.id !== groupId) }, 'DeleteSecurityGroup ' + groupId, now)
 }
 /** True when the group lets traffic in on this port from an address range or from a member of another group. */
-export function allows(s: State, groupId: string, port: number, from: { cidr?: string; groupId?: string }): boolean {
-  const inner = from.cidr ? parseCidr(from.cidr) : null
-  return !!s.groups.find(g => g.id === groupId)?.rules.some(r => {
-    if (r.port !== port) return false
-    const outer = parseCidr(r.source)
-    return outer ? !!inner && outer.start <= inner.start && outer.end >= inner.end : r.source === from.groupId
-  })
+export function allows(s: State, groupId: string | string[], port: number, from: { cidr?: string; groupId?: string | string[] }): boolean {
+  return s.groups.some(g => [groupId].flat().includes(g.id) && g.rules.some(r => matchesRule(r, port, from)))
+}
+function matchesRule(r: Rule, port: number, end: { cidr?: string; groupId?: string | string[] }) {
+  if (r.port !== port && r.port !== ANY_PORT) return false
+  const inner = end.cidr ? parseCidr(end.cidr) : null, outer = parseCidr(r.source)
+  return outer ? !!inner && outer.start <= inner.start && outer.end >= inner.end : [end.groupId ?? []].flat().includes(r.source)
+}
+/** Port 0 in an outbound rule means every port. */
+export const ANY_PORT = 0
+export const groupsOf = (i: Instance) => [i.groupId, ...(i.moreGroups ?? [])]
+/** True when an outbound rule lets traffic leave. A new group allows everything out. */
+export const allowsOut = (s: State, i: Instance, port: number, to: { cidr?: string; groupId?: string[] }) => s.groups.some(g => groupsOf(i).includes(g.id) && (!g.egress || g.egress.some(r => matchesRule(r, port, to))))
+/** Replaces the default outbound rule with a list. Null puts the default rule back. */
+export function setEgress(s: State, groupId: string, egress: Rule[] | null, now = Date.now()): State {
+  for (const r of egress ?? []) { wholeNumber(r.port, 0, 65535, 'The port'); need(parseCidr(r.source) || s.groups.some(g => g.id === r.source), 'The destination must be an aligned IPv4 range or a security group.') }
+  return log({ ...s, groups: s.groups.map(g => (g.id === groupId ? { ...g, egress: egress ?? undefined } : g)) }, 'ModifySecurityGroupEgress ' + groupId, now)
 }
 export function createKeyPair(s: State, name: string, now = Date.now()): State {
   uniqueName(name, s.keyPairs, /^[\w.-]{1,64}$/)
   return log({ ...s, keyPairs: [...s.keyPairs, { id: newId('key'), name }] }, 'CreateKeyPair ' + name, now)
 }
 
-export interface LaunchInput { name: string; type: string; ami: string; subnetId: string; allowSsh: boolean; allowHttp: boolean; count: number; groupId?: string; web?: boolean; key?: string; asg?: string; /** Overrides the subnet's setting. */ autoPublic?: boolean }
+export interface LaunchInput { name: string; type: string; ami: string; subnetId: string; allowSsh: boolean; allowHttp: boolean; count: number; groupId?: string; web?: boolean; key?: string; asg?: string; /** Overrides the subnet's setting. */ autoPublic?: boolean; userData?: string; role?: string; hibernation?: boolean; root?: { size?: number; type?: 'gp3' | 'gp2' | 'io2'; encrypted?: boolean; keep?: boolean }; protect?: boolean }
 
 /** Launches instances. With no subnetId it also creates a default VPC, which is public like the one in AWS. */
 export function launch(state: State, input: LaunchInput, now = Date.now()): State {
@@ -167,7 +216,8 @@ export function launch(state: State, input: LaunchInput, now = Date.now()): Stat
   const subnet = s.subnets.find(n => n.id === subnetId)
   if (!subnet) throw new Error('Choose a subnet.')
   const range = parseCidr(subnet.cidr)!
-  const used = new Set(s.instances.filter(i => i.subnetId === subnetId && i.state !== 'terminated').map(i => i.privateIp))
+  const used = new Set([...s.instances.filter(i => i.subnetId === subnetId && i.state !== 'terminated').map(i => i.privateIp), ...s.enis.map(e => e.ip)])
+  need(INSTANCE_TYPES[input.type], 'Choose an instance type.')
   const free: string[] = []
   for (let n = range.start + 4; n < range.end && free.length < input.count; n++) if (!used.has(ipText(n))) free.push(ipText(n))
   if (free.length < input.count) throw new Error('Not enough free addresses in this subnet.')
@@ -184,12 +234,15 @@ export function launch(state: State, input: LaunchInput, now = Date.now()): Stat
   const groups = input.groupId ? s.groups : [...s.groups, { id: groupId, vpcId: subnet.vpcId, name: 'launch-wizard-' + wizard, rules }]
   const made: Instance[] = free.map((privateIp, n) => ({
     id: newId('i'), name: input.name.trim() + (input.count > 1 ? '-' + (n + 1) : ''), type: input.type, ami: input.ami,
-    subnetId, groupId, state: 'pending', privateIp, since: now, protect: false,
+    subnetId, groupId, state: 'pending', privateIp, since: now, protect: !!input.protect,
     web: input.web || custom?.web, key: input.key, asg: input.asg, autoPublic: input.autoPublic ?? !!subnet.autoPublic,
+    userData: input.userData || undefined, role: input.role || undefined, hibernation: input.hibernation || undefined, guest: custom?.disk && { ...custom.disk, bootedAt: 0, imaged: true },
   }))
+  const smallest = source?.size ?? (input.ami.startsWith('Windows') ? 30 : 8), size = input.root?.size || smallest
+  wholeNumber(size, smallest, 16384, 'Root volume size in GiB')
   const roots: Volume[] = made.map(i => ({
-    id: newId('vol'), name: i.name + '-root', az: subnet.az, type: 'gp3', size: source?.size ?? (input.ami.startsWith('Windows') ? 30 : 8), iops: 3000, encrypted: !!source?.encrypted, multiAttach: false,
-    state: 'in-use', since: now, snapshotId: source?.id, attachments: [{ instanceId: i.id, device: '/dev/xvda', deleteOnTermination: true }],
+    id: newId('vol'), name: i.name + '-root', az: subnet.az, type: input.root?.type ?? 'gp3', size, iops: input.root?.type === 'gp2' ? Math.max(100, size * 3) : 3000, encrypted: !!source?.encrypted || !!input.root?.encrypted, multiAttach: false,
+    state: 'in-use', since: now, snapshotId: source?.id, attachments: [{ instanceId: i.id, device: '/dev/xvda', deleteOnTermination: !input.root?.keep }],
   }))
   return log({ ...s, groups, instances: [...s.instances, ...made], volumes: [...s.volumes, ...roots] }, 'RunInstances ' + made.map(i => i.id).join(', '), now)
 }
@@ -203,7 +256,7 @@ export function act(s: State, id: string, action: Action, now = Date.now()): Sta
   if (!target) throw new Error('Instance not found.')
   if (!canDo(target, action)) throw new Error(`Cannot ${action} an instance that is ${target.state}.`)
   if (action === 'terminate' && target.protect) throw new Error('Turn off termination protection first.')
-  const next: Instance = { ...target, state: NEXT[action], since: now, publicIp: action === 'reboot' || (action === 'stop' && s.eips.some(e => e.usedBy === id)) ? target.publicIp : undefined }
+  const next: Instance = { ...target, state: NEXT[action], since: now, impaired: action === 'start' || action === 'terminate' ? undefined : target.impaired, publicIp: action === 'reboot' || (action === 'stop' && s.eips.some(e => e.usedBy === id)) ? target.publicIp : undefined }
   return log({ ...s, instances: s.instances.map(i => (i.id === id ? next : i)) }, action + ' ' + id, now)
 }
 
@@ -233,5 +286,6 @@ export function tick(s: State, now = Date.now()): State {
   const targetGroups = s.targetGroups.map(g => (g.targets.some(t => gone.has(t.instanceId)) ? { ...g, targets: g.targets.filter(t => !gone.has(t.instanceId)) } : g))
   const fileSystems = s.fileSystems.map(f => (f.mounts.some(m => gone.has(m)) ? { ...f, mounts: f.mounts.filter(m => !gone.has(m)) } : f))
   const eips = s.eips.map(e => (gone.has(e.usedBy) ? { ...e, usedBy: '' } : e))
-  return { ...s, instances, volumes, targetGroups, fileSystems, eips }
+  const enis = s.enis.some(e => gone.has(e.instanceId)) ? s.enis.map(e => (gone.has(e.instanceId) ? { ...e, instanceId: '' } : e)) : s.enis
+  return { ...s, instances, volumes, targetGroups, fileSystems, eips, enis }
 }

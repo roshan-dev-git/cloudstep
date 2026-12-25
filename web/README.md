@@ -4,7 +4,10 @@ A practice AWS console. Nothing calls AWS, and data stays in the browser. The or
 
 ## Built
 - IAM: users, groups, roles, JSON policies, policy simulator, sign-in with MFA, role switching, practice access keys, password policy, credential report
-- EC2: instances, launch templates, AMIs, volumes, snapshots, recycle bin, security groups, key pairs
+- EC2: instances, launch templates, AMIs, volumes, snapshots, recycle bin, security groups with outbound rules, key pairs, resize, instance roles, hibernation, system log
+- EC2 user data that runs at the first boot, a web page you can open, and a simulated Linux terminal through EC2 Instance Connect, Session Manager or SSH, with instance metadata (IMDSv2) and the AWS CLI through the instance role
+- EC2 purchasing: Spot requests with price spikes and interruptions, Spot Fleets, Reserved Instances, Savings Plans, Dedicated Hosts and Instances, Capacity Reservations and an hourly cost view
+- Placement groups with simulated hardware failures, and network interfaces that move between instances
 - Load balancing and scaling: Application and Network Load Balancers, target groups, Auto Scaling with target tracking
 - EFS
 - S3: text objects, versioning, seven storage classes with archive restore, lifecycle rules with a control to advance time, same-Region and cross-Region replication, Block Public Access, bucket policies evaluated together with IAM, static websites, default encryption, presigned URLs, and a page that opens any of these URLs as an anonymous visitor
@@ -20,7 +23,7 @@ A practice AWS console. Nothing calls AWS, and data stays in the browser. The or
 - Geoproximity routing, CloudWatch alarm health checks, Resolver endpoints, domain registration
 - Permissions boundaries, federation, and policy conditions other than MFA
 - Fast Snapshot Restore, cross-Region copies
-- IPv6, egress-only gateways, Transit Gateway, VPN, Direct Connect, endpoint policies, S3 interface endpoints, the default security group, outbound security group rules
+- IPv6, egress-only gateways, Transit Gateway, VPN, Direct Connect, endpoint policies, S3 interface endpoints, the default security group
 - S3 Object Lock, ACLs, access points, event notifications, inventory, access logs, multipart upload, Transfer Acceleration, KMS key permissions, access from other accounts
 - The original app's application builder, wider service catalog and PDF reader
 

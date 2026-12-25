@@ -1,5 +1,5 @@
 // VPC networking: internet gateways, route tables, NAT, Elastic IPs, network ACLs, peering, endpoints and flow logs.
-import { AZS, allows, createSubnet, createVpc, defaultAcl, ipText, log, mainTable, must, need, newId, parseCidr, wholeNumber, type Instance, type State } from '../model'
+import { AZS, allows, allowsOut, groupsOf, createSubnet, createVpc, defaultAcl, ipText, log, mainTable, must, need, newId, parseCidr, wholeNumber, type Instance, type State } from '../model'
 import { ACCOUNT } from './iam'
 
 export interface InternetGateway { id: string; name: string; vpcId: string }
@@ -283,10 +283,10 @@ export function tracePath(s: State, from: string, to: string, port: number): Pat
   const acl = (subnetId: string, inbound: boolean, p: number, address: string) => { const r = aclAllows(s, subnetId, inbound, p, address); return say(r.ok, r.text) }
   const flow = (i: Instance, src: string, dst: string, sport: number, dport: number, ok: boolean) => { flows.push({ vpcId: subnetOf(s, i.subnetId).vpcId, eni: 'eni-0' + i.id.slice(-8), src, dst, sport, dport, action: ok ? 'ACCEPT' : 'REJECT' }); return ok }
   const find = (id: string) => must(s.instances, i => i.id === id, 'Choose an instance.')
-  const running = (i: Instance) => say(i.state === 'running', `${i.name} is ${i.state}.`)
+  const running = (i: Instance) => say(i.state === 'running' && !i.impaired, i.impaired ? `${i.name} fails its status checks, so it does not answer.` : `${i.name} is ${i.state}.`)
   /** Request into an instance and its reply out. Network ACLs apply only when traffic crosses a subnet boundary. */
-  const arrive = (i: Instance, src: string, groupId: string | undefined, crosses: boolean) => {
-    const group = s.groups.find(g => g.id === i.groupId), allowed = allows(s, i.groupId, port, { cidr: src + '/32', groupId })
+  const arrive = (i: Instance, src: string, groupId: string[] | undefined, crosses: boolean) => {
+    const group = s.groups.find(g => g.id === i.groupId), allowed = allows(s, groupsOf(i), port, { cidr: src + '/32', groupId })
     const ok = (!crosses || acl(i.subnetId, true, port, src)) && say(allowed, `Security group ${group?.name} ${allowed ? 'allows' : 'has no inbound rule for'} port ${port} from ${src}.`)
     if (!flow(i, src, i.privateIp, EPHEMERAL, port, ok)) return false
     return flow(i, i.privateIp, src, port, EPHEMERAL, !crosses || acl(i.subnetId, false, EPHEMERAL, src))
@@ -303,8 +303,8 @@ export function tracePath(s: State, from: string, to: string, port: number): Pat
 
   const a = find(from), subnet = subnetOf(s, a.subnetId)
   if (!running(a)) return end('No request sent')
-  say(true, 'Security groups are stateful and allow all outbound traffic here.')
-  const target = s.instances.find(i => i.id === to)
+  const target = s.instances.find(i => i.id === to), out = allowsOut(s, a, port, { cidr: (target?.privateIp ?? OUTSIDE) + '/32', groupId: target && groupsOf(target) })
+  if (!say(out, out ? 'The outbound rules allow this traffic. Security groups are stateful, so the reply is allowed too.' : `The outbound rules of ${a.name} do not allow port ${port} to this destination.`)) return end('Timed out')
   if (target) {
     const there = subnetOf(s, target.subnetId), crosses = there.id !== subnet.id
     if (!running(target)) return end('Timed out')
@@ -315,7 +315,7 @@ export function tracePath(s: State, from: string, to: string, port: number): Pat
       if (!say(ok, ok ? `Route table ${table.name} sends ${address} through peering ${peer!.name}.` : `Route table ${table.name} has no peering route to ${address}. Both VPCs need one, and peering is not transitive.`)) return end('Timed out')
     }
     if (crosses && !acl(subnet.id, false, port, target.privateIp)) return end('Timed out')
-    if (!arrive(target, a.privateIp, there.vpcId === subnet.vpcId ? a.groupId : undefined, crosses) || (crosses && !acl(subnet.id, true, EPHEMERAL, target.privateIp))) return end('Timed out')
+    if (!arrive(target, a.privateIp, there.vpcId === subnet.vpcId ? groupsOf(a) : undefined, crosses) || (crosses && !acl(subnet.id, true, EPHEMERAL, target.privateIp))) return end('Timed out')
     return end(listens(target) ? 'Connected' : 'Connection refused')
   }
 
@@ -323,7 +323,7 @@ export function tracePath(s: State, from: string, to: string, port: number): Pat
   need(!service || [...GATEWAY_SERVICES, ...INTERFACE_SERVICES].includes(service), 'Choose a destination.')
   need(!service || port === 443, 'AWS services answer on port 443.')
   if (endpoint?.kind === 'interface') {
-    const near = subnetOf(s, endpoint.subnetIds.find(id => subnetOf(s, id).az === subnet.az) ?? endpoint.subnetIds[0]), ok = allows(s, endpoint.groupId, 443, { cidr: a.privateIp + '/32', groupId: a.groupId })
+    const near = subnetOf(s, endpoint.subnetIds.find(id => subnetOf(s, id).az === subnet.az) ?? endpoint.subnetIds[0]), ok = allows(s, endpoint.groupId, 443, { cidr: a.privateIp + '/32', groupId: groupsOf(a) })
     say(true, `Private DNS sends ${service} requests to the interface endpoint in ${near.name}.`)
     if (!say(ok, `The endpoint’s security group ${ok ? 'allows' : 'does not allow'} port 443 from ${a.name}.`)) return end('Timed out')
     const block = aclBlock(s, subnet.id, near.id, 443)

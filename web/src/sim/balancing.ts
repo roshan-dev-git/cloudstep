@@ -1,4 +1,5 @@
-import { act, allows, hash, launch, log, must, need, newId, uniqueName, wholeNumber, type Instance, type State } from '../model'
+import { act, allows, groupsOf, hash, log, must, need, newId, uniqueName, wholeNumber, type Instance, type State } from '../model'
+import { launchInstances } from './compute'
 import { aclBlock, isPublic } from './network'
 
 export interface Target { instanceId: string; since: number; /** When draining started. */ draining?: number }
@@ -7,7 +8,7 @@ export interface TargetGroup { id: string; name: string; vpcId: string; protocol
 export interface ListenerRule { id: string; path: string; host: string; groupId: string }
 export interface Listener { port: number; protocol: 'HTTP' | 'HTTPS' | 'TCP'; certificate?: string; /** Target group ID, or 'redirect' to send clients to HTTPS. */ action: string; rules: ListenerRule[] }
 export interface LoadBalancer { id: string; name: string; type: 'application' | 'network'; scheme: 'internet-facing' | 'internal'; vpcId: string; subnetIds: string[]; groupId: string; crossZone: boolean; dns: string; state: 'provisioning' | 'active'; since: number; listeners: Listener[] }
-export interface LaunchTemplate { id: string; name: string; ami: string; type: string; groupId: string; web: boolean }
+export interface LaunchTemplate { id: string; name: string; ami: string; type: string; groupId: string; web: boolean; userData?: string; key?: string; role?: string }
 export interface AutoScalingGroup {
   id: string; name: string; templateId: string; subnetIds: string[]; targetGroupId: string; min: number; max: number; desired: number
   health: 'EC2' | 'ELB'; /** Target average CPU, or 0 when there is no scaling policy. */ target: number
@@ -60,15 +61,16 @@ export function targetHealth(s: State, g: TargetGroup, t: Target, now = Date.now
   return failure ? { state: 'unhealthy', reason: failure.reason } : { state: 'healthy', reason: '' }
 }
 function connect(s: State, g: TargetGroup, lb: LoadBalancer, i: Instance): { code: number; reason: string } | null {
-  const fromBalancer = allows(s, i.groupId, g.port, { groupId: lb.groupId || undefined }) || lb.subnetIds.every(id => allows(s, i.groupId, g.port, { cidr: s.subnets.find(n => n.id === id)?.cidr }))
+  const fromBalancer = allows(s, groupsOf(i), g.port, { groupId: lb.groupId || undefined }) || lb.subnetIds.every(id => allows(s, groupsOf(i), g.port, { cidr: s.subnets.find(n => n.id === id)?.cidr }))
   if (!fromBalancer) return { code: 504, reason: `Request timed out. The instance’s security group does not allow port ${g.port} from the load balancer` }
   const block = lb.subnetIds.map(id => aclBlock(s, id, i.subnetId, g.port)).find(Boolean)
   if (block) return { code: 504, reason: 'Request timed out. ' + block }
+  if (i.impaired) return { code: 504, reason: 'Request timed out. The instance fails its status checks' }
   if (i.state !== 'running' || !i.web || g.port !== 80) return { code: 502, reason: `Connection refused. Nothing listens on port ${g.port}` }
   if (g.protocol === 'HTTP' && !PATHS.includes(g.path)) return { code: 200, reason: `Health check to ${g.path} returned 404` }
   return null
 }
-export const setWebServer = (s: State, id: string, web: boolean, now = Date.now()): State => log({ ...s, instances: s.instances.map(i => (i.id === id ? { ...i, web } : i)) }, (web ? 'Start' : 'Stop') + ' web server on ' + id, now)
+export const setWebServer = (s: State, id: string, web: boolean, now = Date.now()): State => log({ ...s, instances: s.instances.map(i => (i.id === id ? { ...i, web, guest: i.guest && web && !i.guest.packages.includes('httpd') ? { ...i.guest, packages: [...i.guest.packages, 'httpd'] } : i.guest } : i)) }, (web ? 'Start' : 'Stop') + ' web server on ' + id, now)
 
 // ---- Load balancers ----
 export interface BalancerInput { name: string; type: LoadBalancer['type']; scheme: LoadBalancer['scheme']; subnetIds: string[]; groupId: string; targetGroupId: string }
@@ -249,7 +251,7 @@ function stepAsg(state: State, asg: AutoScalingGroup, now: number): State {
   for (; template && have < a.desired; have++) {
     const subnetId = [...a.subnetIds].sort((x, y) => azCount(x) - azCount(y))[0]
     try {
-      s = launch(s, { name: a.name, type: template.type, ami: template.ami, subnetId, allowSsh: false, allowHttp: false, count: 1, groupId: template.groupId, web: template.web, asg: a.id }, now)
+      s = launchInstances(s, { name: a.name, type: template.type, ami: template.ami, subnetId, allowSsh: false, allowHttp: false, count: 1, groupId: template.groupId, web: template.web, asg: a.id, userData: template.userData, key: template.key, role: template.role }, now)
       const id = s.instances[s.instances.length - 1].id
       if (a.targetGroupId) s = registerTarget(s, a.targetGroupId, id, now)
       note(`Launching ${id} in ${s.subnets.find(n => n.id === subnetId)?.az}`)

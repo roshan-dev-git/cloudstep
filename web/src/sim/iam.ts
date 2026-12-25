@@ -26,6 +26,7 @@ export const MANAGED: Policy[] = [
   managed('AmazonEC2FullAccess', 'ec2:*', 'elasticloadbalancing:*', 'autoscaling:*', 'cloudwatch:*'), managed('AmazonEC2ReadOnlyAccess', 'ec2:Describe*', 'elasticloadbalancing:Describe*', 'autoscaling:Describe*'),
   managed('AmazonS3FullAccess', 's3:*'), managed('AmazonS3ReadOnlyAccess', 's3:Get*', 's3:List*'),
   managed('AmazonElasticFileSystemFullAccess', 'elasticfilesystem:*'), managed('AmazonRDSFullAccess', 'rds:*'), managed('AmazonRoute53FullAccess', 'route53:*'),
+  managed('AmazonSSMManagedInstanceCore', 'ssm:*', 'ssmmessages:*', 'ec2messages:*'), managed('IAMReadOnlyAccess', 'iam:Get*', 'iam:List*'),
   managed('IAMFullAccess', 'iam:*'), managed('IAMUserChangePassword', 'iam:ChangePassword', 'iam:GetAccountPasswordPolicy'),
 ]
 export const policies = (s: State) => [...MANAGED, ...s.customPolicies]

@@ -1,11 +1,14 @@
 import { useState } from 'react'
-import { AZS, addRule, createKeyPair, createSecurityGroup, deleteSecurityGroup, removeRule, type State } from '../model'
+import { AZS, addRule, createKeyPair, createSecurityGroup, deleteSecurityGroup, removeRule, setEgress, type State } from '../model'
 import { VOLUME_TYPES, archiveSnapshot, attachVolume, copySnapshot, createImage, createSnapshot, createVolume, deleteSnapshot, deleteVolume, deregisterImage, detachVolume, modifyVolume, recoverSnapshot, restoreTier, setDeleteOnTermination, setRecycleBin, type VolumeType } from '../sim/storage'
 import { perform, run } from '../store'
 import { Actions, Check, Drawer, Facts, Field, Form, Note, Options, Panel, Status, Table, all, go, num, text } from '../ui'
 
 const instanceName = (s: State, id: string) => s.instances.find(i => i.id === id)?.name ?? id
 const TYPE_OPTIONS = Object.entries(VOLUME_TYPES).map(([k, t]): [string, string] => [k, t.label])
+
+/** The ports worth knowing by heart. */
+const PORTS: [string, string][] = [['22', 'SSH and SFTP (22)'], ['21', 'FTP (21)'], ['80', 'HTTP (80)'], ['443', 'HTTPS (443)'], ['3389', 'RDP (3389)'], ['2049', 'NFS for EFS (2049)'], ['3306', 'MySQL/Aurora (3306)'], ['5432', 'PostgreSQL (5432)'], ['1521', 'Oracle (1521)'], ['1433', 'Microsoft SQL Server (1433)'], ['6379', 'Redis (6379)']]
 
 export function Volumes({ state }: { state: State }) {
   const [selected, setSelected] = useState(''), [type, setType] = useState<VolumeType>('gp3'), [size, setSize] = useState('10')
@@ -115,12 +118,19 @@ export function SecurityGroups({ state }: { state: State }) {
       </Panel>
       {g && <Panel title={`Inbound rules: ${g.name}`}>
         <Table head={['Protocol', 'Port', 'Source', 'Actions']} empty="No inbound rules, so nothing can connect." rows={g.rules.map(r => ({ key: r.port + r.source, cells: ['TCP', r.port, r.source + (label(r.source) ? ` (${label(r.source)})` : ''), <button onClick={() => perform('Rule removed.', s => removeRule(s, g.id, r), 'ec2:RevokeSecurityGroupIngress')}>Remove</button>] }))} />
-        <Form submit="Add rule" onSubmit={d => run(s => addRule(s, g.id, num(d, 'port'), text(d, 'group') || text(d, 'cidr')), 'ec2:AuthorizeSecurityGroupIngress')}>
-          <Field label="TCP port" hint="22 SSH · 80 HTTP · 443 HTTPS · 2049 NFS · 3306 MySQL · 5432 PostgreSQL"><input name="port" type="number" defaultValue="80" /></Field>
+        <Form submit="Add rule" onSubmit={d => run(s => addRule(s, g.id, text(d, 'type') ? num(d, 'type') : num(d, 'port'), text(d, 'group') || text(d, 'from') || text(d, 'cidr')), 'ec2:AuthorizeSecurityGroupIngress')}>
+          <Field label="Type" hint="The usual port for each protocol."><Options name="type" none="Custom TCP, use the port below" items={PORTS} /></Field>
+          <Field label="TCP port"><input name="port" type="number" defaultValue="80" /></Field>
+          <Field label="Source"><Options name="from" none="Custom, use the range below" items={[['0.0.0.0/0', 'Anywhere IPv4'], ['203.0.113.10/32', 'My IP (203.0.113.10)']]} /></Field>
           <Field label="Source range"><input name="cidr" defaultValue="0.0.0.0/0" /></Field>
           <Field label="Or allow members of a security group"><Options name="group" none="Use the range above" items={state.groups.filter(x => x.vpcId === g.vpcId).map(x => [x.id, `${x.name} · ${x.id}`])} /></Field>
         </Form>
-        <Note>Security groups are stateful, so replies are always allowed. All outbound traffic is allowed in this simulator.</Note>
+        <Note>Security groups hold allow rules only and are stateful, so replies are always allowed. With no inbound rule nothing can connect. A blocked port causes a timeout. A connection refused means the packet arrived but no program listens.</Note>
+        <h3>Outbound rules</h3>
+        <Table head={['Protocol', 'Port', 'Destination', 'Actions']} empty="No outbound rules, so instances in this group cannot start any connection." rows={(g.egress ?? [{ port: 0, source: '0.0.0.0/0' }]).map(r => ({ key: r.port + r.source, cells: [r.port ? 'TCP' : 'All traffic', r.port || 'All', r.source, <button onClick={() => perform('Outbound rule removed.', s => setEgress(s, g.id, (g.egress ?? []).filter(x => x !== r)), 'ec2:RevokeSecurityGroupEgress')}>Remove</button>] }))} />
+        <Form submit="Add outbound rule" onSubmit={d => run(s => setEgress(s, g.id, [...(g.egress ?? []), { port: num(d, 'port'), source: text(d, 'cidr') }]), 'ec2:AuthorizeSecurityGroupEgress')}>
+          <Field label="Outbound port" hint="0 means all ports."><input name="port" type="number" defaultValue="443" /></Field><Field label="Destination range"><input name="cidr" defaultValue="0.0.0.0/0" /></Field>
+        </Form>
       </Panel>}
       <Drawer title="Create security group" open={!state.groups.length}>
         <Form submit="Create security group" onSubmit={d => { const http = all(d, 'open'); return run(s => { let n = createSecurityGroup(s, text(d, 'vpc'), text(d, 'name')); const id = n.groups[n.groups.length - 1].id; for (const p of http) n = addRule(n, id, Number(p), '0.0.0.0/0'); return n }, 'ec2:CreateSecurityGroup') }}>
@@ -137,6 +147,6 @@ export const KeyPairs = ({ state }: { state: State }) => (
   <>
     <h1>Key pairs</h1>
     <Panel title={`Key pairs (${state.keyPairs.length})`}><Table head={['Name', 'ID']} empty="No key pairs." rows={state.keyPairs.map(k => ({ key: k.id, cells: [k.name, k.id] }))} /></Panel>
-    <Panel title="Create key pair"><Form submit="Create key pair" onSubmit={d => run(s => createKeyPair(s, text(d, 'name')), 'ec2:CreateKeyPair')}><Field label="Name"><input name="name" defaultValue="demo-key" /></Field></Form><Note>No private key file is made. SSH sessions are not simulated.</Note></Panel>
+    <Panel title="Create key pair"><Form submit="Create key pair" onSubmit={d => run(s => createKeyPair(s, text(d, 'name')), 'ec2:CreateKeyPair')}><Field label="Name"><input name="name" defaultValue="demo-key" /></Field></Form><Note>The simulated .pem file appears on your computer in the SSH client tab under Connect to an instance. AWS shows a private key only once, so keep the file safe.</Note></Panel>
   </>
 )

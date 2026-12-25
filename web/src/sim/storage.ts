@@ -1,5 +1,6 @@
-import { AZS, allows, log, must, need, newId, wholeNumber, type State } from '../model'
+import { AZS, allows, groupsOf, log, must, need, newId, wholeNumber, type State } from '../model'
 import { aclBlock } from './network'
+import type { Guest } from './guest'
 
 export type VolumeType = 'gp3' | 'gp2' | 'io2' | 'io1' | 'st1' | 'sc1'
 export interface Attachment { instanceId: string; device: string; deleteOnTermination: boolean }
@@ -11,7 +12,7 @@ export interface Snapshot {
   id: string; name: string; volumeId: string; size: number; encrypted: boolean; web?: boolean
   state: 'pending' | 'completed'; tier: 'standard' | 'archive' | 'restoring'; since: number; deleted?: number
 }
-export interface Image { id: string; name: string; base: string; snapshotId: string; web?: boolean; state: 'pending' | 'available'; since: number }
+export interface Image { id: string; name: string; base: string; snapshotId: string; web?: boolean; /** Software and files copied from the source instance. */ disk?: Guest; state: 'pending' | 'available'; since: number }
 export interface MountTarget { subnetId: string; groupId: string }
 export interface FileSystem { id: string; name: string; oneZone: string; performance: 'generalPurpose' | 'maxIO'; throughput: 'elastic' | 'bursting' | 'provisioned'; encrypted: boolean; iaDays: number; targets: MountTarget[]; mounts: string[]; files: { name: string; by: string }[] }
 
@@ -131,7 +132,7 @@ export function createImage(s: State, instanceId: string, name: string, now = Da
   need(name.trim().length >= 3 && !s.images.some(m => m.name === name.trim()), 'Use a unique AMI name of at least 3 characters.')
   const root = must(s.volumes, v => v.attachments.some(a => a.instanceId === instanceId && a.device === '/dev/xvda'), 'This instance has no root volume.')
   const next = createSnapshot(s, root.id, 'Created by CreateImage', now), snapshotId = next.snapshots[next.snapshots.length - 1].id
-  const image: Image = { id: newId('ami'), name: name.trim(), base: s.images.find(m => m.id === i.ami)?.base ?? i.ami, snapshotId, web: i.web, state: 'pending', since: now }
+  const image: Image = { id: newId('ami'), name: name.trim(), base: s.images.find(m => m.id === i.ami)?.base ?? i.ami, snapshotId, web: i.web, disk: i.guest, state: 'pending', since: now }
   return log({ ...next, images: [...next.images, image] }, 'CreateImage ' + image.id, now)
 }
 export function deregisterImage(s: State, id: string, now = Date.now()): State {
@@ -167,7 +168,7 @@ export function mountFileSystem(s: State, id: string, instanceId: string, now = 
   const subnet = s.subnets.find(n => n.id === i.subnetId)
   const target = f.targets.find(t => { const n = s.subnets.find(x => x.id === t.subnetId); return n?.az === subnet?.az && n?.vpcId === subnet?.vpcId })
   need(target, `No mount target in ${subnet?.az} for this VPC. Create one first.`)
-  need(allows(s, target!.groupId, 2049, { cidr: i.privateIp + '/32', groupId: i.groupId }), 'mount.nfs4: Connection timed out. The mount target’s security group must allow TCP 2049 from this instance.')
+  need(allows(s, target!.groupId, 2049, { cidr: i.privateIp + '/32', groupId: groupsOf(i) }), 'mount.nfs4: Connection timed out. The mount target’s security group must allow TCP 2049 from this instance.')
   const block = aclBlock(s, i.subnetId, target!.subnetId, 2049)
   need(!block, 'mount.nfs4: Connection timed out. ' + block)
   return log(inFs(s, id, x => ({ ...x, mounts: [...x.mounts, instanceId] })), `Mount ${id} on ${instanceId}`, now)

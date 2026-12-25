@@ -9,6 +9,8 @@ import Home from './pages/Home'
 import SignIn from './pages/SignIn'
 import Ec2 from './pages/Ec2'
 import Launch from './pages/Launch'
+import Connect from './pages/Connect'
+import { Capacity, Fleets, Hosts, InstanceTypes, Interfaces, Placement, Purchasing, Spot } from './pages/Compute'
 import { Images, KeyPairs, SecurityGroups, Snapshots, Volumes } from './pages/Storage'
 import { AutoScaling, LoadBalancers, TargetGroups, Templates } from './pages/Balancing'
 import Efs from './pages/Efs'
@@ -21,9 +23,12 @@ import Iam from './pages/Iam'
 const Learn = lazy(() => import('./pages/Learn'))
 const read = () => location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent)
 
-function screen(state: State, page: string, arg = ''): ReactNode {
+const EC2_PAGES: Record<string, (p: { state: State }) => ReactNode> = { spot: Spot, fleets: Fleets, purchasing: Purchasing, hosts: Hosts, capacity: Capacity, 'placement-groups': Placement, 'network-interfaces': Interfaces, types: InstanceTypes }
+function screen(state: State, page: string, arg = '', sub = ''): ReactNode {
   if (page === 'ec2') {
-    if (arg === 'launch') return <Launch state={state} />
+    if (Object.hasOwn(EC2_PAGES, arg)) { const Page = EC2_PAGES[arg]; return <Page state={state} /> }
+    if (arg === 'connect') return <Connect key={sub} state={state} id={sub} />
+    if (arg === 'launch') return <Launch state={state} preset={sub} />
     if (arg === 'volumes') return <Volumes state={state} />
     if (arg === 'snapshots') return <Snapshots state={state} />
     if (arg === 'amis') return <Images state={state} />
@@ -70,7 +75,7 @@ export default function App() {
     addEventListener('hashchange', change); addEventListener('keydown', escape)
     return () => { removeEventListener('hashchange', change); removeEventListener('keydown', escape) }
   }, [])
-  const [page = '', arg = ''] = path, who = state.session
+  const [page = '', arg = '', sub = ''] = path, who = state.session
   if (!who) return <><SignIn state={state} /><Flashes flashes={flashes} /></>
   const service = SERVICES.find(s => s.key === page), learn = page === 'learn'
   const pages = service?.pages ?? (learn ? LEARN : [])
@@ -115,7 +120,7 @@ export default function App() {
           {(service || learn) && <p className="crumbs"><a href={'#/' + page}>{service?.name ?? 'Learning'}</a> › {current[1]}</p>}
           <Flashes flashes={flashes} />
           {!allowed ? <section className="panel"><h1>Access denied</h1><p className="error" role="alert">You are not authorized to perform: {service!.action}. Ask an administrator for a policy that allows it, or switch to another role.</p></section>
-            : learn ? <Suspense fallback={<p>Loading…</p>}><Learn key={arg} page={arg} openShell={() => setShell(true)} /></Suspense> : screen(state, page, arg)}
+            : learn ? <Suspense fallback={<p>Loading…</p>}><Learn key={arg} page={arg} openShell={() => setShell(true)} /></Suspense> : screen(state, page, arg, sub)}
         </main>
       </div>
       <footer>Practice simulator. Not affiliated with AWS. Nothing here creates or charges real AWS resources.</footer>
