@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { AZS, type State } from '../model'
-import { CLASSES, DB_MS, ENGINES, REPLICA_REGIONS, copyDbSnapshot, createDatabase, createDbSnapshot, createReplica, deleteDatabase, deleteDbSnapshot, importData, insertRow, modifyDatabase, promoteReplica, rebootDatabase, removeRow, restoreSnapshot, restoreToTime, startDatabase, stopDatabase, testConnection, visibleRows, type Database } from '../sim/rds'
+import { CLASSES, runQuery, DB_MS, ENGINES, REPLICA_REGIONS, copyDbSnapshot, createDatabase, createDbSnapshot, createReplica, deleteDatabase, deleteDbSnapshot, importData, insertRow, modifyDatabase, promoteReplica, rebootDatabase, removeRow, restoreSnapshot, restoreToTime, startDatabase, stopDatabase, testConnection, visibleRows, type Database } from '../sim/rds'
 import { can, notify, perform, run, useNow } from '../store'
 import { Actions, Check, Facts, Field, Form, Note, Options, Panel, Status, Table, Tabs, go, num, text } from '../ui'
 
@@ -39,6 +39,7 @@ function Create({ state }: { state: State }) {
 
 const TABS = ['Connectivity', 'Data', 'Replicas', 'Backups', 'Modify'] as const
 function Databases({ state }: { state: State }) {
+  const [answer, setAnswer] = useState<ReturnType<typeof runQuery>>()
   const now = useNow(), [selected, setSelected] = useState(''), [tab, setTab] = useState<(typeof TABS)[number]>('Connectivity')
   const d = state.databases.find(x => x.id === selected) ?? state.databases[0]
   const role = (x: Database) => (x.replicaOf ? 'Replica' : state.databases.some(y => y.replicaOf === x.id) ? 'Primary' : 'Instance')
@@ -73,6 +74,10 @@ function Databases({ state }: { state: State }) {
         {tab === 'Data' && (d.state !== 'available' ? <p className="muted">The database is {d.state}, so it cannot answer queries.</p> : <>
           <p>{d.replicaOf ? `Read-only copy of ${d.replicaOf}. New rows arrive about ${d.region ? 12 : 5} seconds late, because replication is asynchronous.` : 'Table orders. Every committed row is copied to the standby at once and to read replicas a few seconds later.'}</p>
           <Table head={['id', 'item', 'created', 'Actions']} empty="The table is empty." rows={visibleRows(state, d, now).map(r => ({ key: String(r.id), cells: [r.id, r.text, new Date(r.at).toLocaleTimeString(), <button onClick={() => act('Row deleted.', s => removeRow(s, d.id, r.id), 'ExecuteStatement')}>Delete</button>] }))} />
+          <h3>Run SQL</h3>
+          <Form keep submit="Run SQL" onSubmit={f => { let out: ReturnType<typeof runQuery> | undefined; const e = run(s => { out = runQuery(s, d.id, text(f, 'sql')); return out.state }, 'rds:ExecuteStatement'); setAnswer(e || !out ? undefined : out); return e }}><Field label="Statement" hint="The table is orders (id, item, created). SELECT, INSERT, UPDATE and DELETE work."><textarea name="sql" rows={3} spellCheck={false} defaultValue="SELECT count(*) AS orders, max(created) AS newest FROM orders" /></Field></Form>
+          {answer && <div className="path result" role="status">{answer.rows.length ? <Table head={Object.keys(answer.rows[0])} empty="Empty set" rows={answer.rows.slice(0, 100).map((r, n) => ({ key: String(n), cells: Object.values(r).map(x => String(x ?? 'NULL')) }))} /> : <p>{answer.note}</p>}</div>}
+          <h3>Insert a row</h3>
           <Form submit="INSERT row" onSubmit={f => run(s => insertRow(s, d.id, text(f, 'item')))}><Field label="Item"><input name="item" defaultValue="Order: 2 coffees" /></Field></Form><br />
           <Form submit="Import data" onSubmit={f => run(s => importData(s, d.id, num(f, 'gib')))}><Field label="Import sample data (GiB)" hint="Fill the disk to see storage autoscaling."><input name="gib" type="number" defaultValue="10" /></Field></Form>
         </>)}

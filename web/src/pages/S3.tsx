@@ -49,10 +49,10 @@ export default function S3({ state, bucket }: { state: State; bucket?: string })
 }
 
 function Objects({ state, open }: { state: State; open: s3.Bucket }) {
-  const [versions, setVersions] = useState(false), [view, setView] = useState(''), [url, setUrl] = useState(''), now = useNow()
+  const [versions, setVersions] = useState(false), [view, setView] = useState(''), [url, setUrl] = useState(''), [secret, setSecret] = useState(''), [range, setRange] = useState(''), now = useNow()
   if (!can(state, 's3:ListBucket', arn(open.name))) return <p className="error" role="alert">You are not authorized to perform: s3:ListBucket on {arn(open.name)}.</p>
   const shown = open.objects.filter(o => versions || !o.deleted), viewed = open.objects.find(o => o.key === view && !o.deleted)
-  const show = (key: string) => { setUrl(''); if (can(state, 's3:GetObject', arn(open.name, key))) setView(key); else perform('', s => s, 's3:GetObject', arn(open.name, key)) }
+  const show = (key: string) => { setUrl(''); setSecret(''); setRange(''); if (can(state, 's3:GetObject', arn(open.name, key))) setView(key); else perform('', s => s, 's3:GetObject', arn(open.name, key)) }
   const archived = viewed && s3.isArchived(viewed, now), restore = viewed?.restore
   return (
     <>
@@ -64,9 +64,13 @@ function Objects({ state, open }: { state: State; open: s3.Bucket }) {
         ])} />
       </Panel>
       {viewed && <Panel title={viewed.key} actions={<button onClick={() => setView('')}>Close</button>}>
-        <Facts items={[['Storage class', label(viewed)], ['Encryption', viewed.encryption ?? 'SSE-S3'], ['Replication status', viewed.replication], ['Object URL', <code>{s3.objectUrl(open, viewed.key)}</code>],
+        <Facts items={[['Storage class', label(viewed)], ['Encryption', viewed.customerKey ? 'SSE-C · your own key' : (viewed.encryption ?? 'SSE-S3') + (viewed.clientSide ? ' and client-side encryption' : '')], ['ACL', viewed.acl === 'public-read' ? 'Everyone can read' : open.acls ? 'Private' : undefined], ['Tags', viewed.tags], ['Replication status', viewed.replication], ['Object URL', <code>{s3.objectUrl(open, viewed.key)}</code>],
           ...(restore ? [['Restore', now < restore.ready ? 'In progress' : now < restore.until ? `Temporary copy until ${new Date(restore.until).toLocaleDateString()}` : 'Expired'] as [string, string]] : [])]} />
-        {archived ? <p className="note">This object is archived. Restore it before you read it.</p> : <pre className="code">{viewed.body}</pre>}
+        {archived ? <p className="note">This object is archived. Restore it before you read it.</p> : s3.isLocked(viewed, secret) ? <p className="note">Send the SSE-C key to read this object. AWS does not keep the key. If you lose it, the data is lost.</p> : <pre className="code">{viewed.clientSide && secret ? s3.openClientSide(viewed.body, secret) : viewed.body}</pre>}
+        {(viewed.customerKey || viewed.clientSide) && <Form keep submit={viewed.customerKey ? 'Send key' : 'Decrypt in the app'} onSubmit={d => { const k = text(d, 'key'); setSecret(k); return viewed.customerKey && s3.isLocked(viewed, k) ? 'AccessDenied: the key does not match.' : '' }}><Field label="Key"><input name="key" autoCapitalize="off" /></Field></Form>}
+        {!archived && !viewed.customerKey && <Form keep submit="Get bytes" onSubmit={d => { try { const x = s3.readRange(viewed, text(d, 'range')); setRange(x.header + '\n\n' + x.part); return '' } catch (e) { setRange(''); return (e as Error).message } }}><Field label="Byte range" hint="Get only a part, or download many parts at the same time."><input name="range" defaultValue="bytes=0-9" autoCapitalize="off" /></Field></Form>}
+        {range && <pre className="code">{range}</pre>}
+        {open.acls && <p><button onClick={() => perform('ACL updated.', s => s3.setObjectAcl(s, open.name, viewed.key, viewed.acl ? undefined : 'public-read'), 's3:PutObjectAcl', arn(open.name, viewed.key))}>{viewed.acl ? 'Make private' : 'Make public with an ACL'}</button></p>}
         {archived && !(restore && now < restore.ready) && <Form submit="Restore object" onSubmit={d => run(s => s3.restoreObject(s, open.name, viewed.key, text(d, 'tier'), num(d, 'days')), 's3:RestoreObject', arn(open.name, viewed.key))}>
           <Field label="Retrieval tier" hint={`A restore takes ${s3.RESTORE_MS / 1000} seconds here.`}><Options name="tier" value="Standard" items={Object.entries(s3.RETRIEVAL[s3.classOf(viewed)]).map(([t, time]) => [t, `${t} · ${time} in AWS`])} /></Field>
           <Field label="Days to keep the copy"><input name="days" type="number" defaultValue="7" /></Field>
@@ -76,11 +80,15 @@ function Objects({ state, open }: { state: State; open: s3.Bucket }) {
         {url && <><textarea readOnly rows={5} aria-label="Presigned URL" value={url} onFocus={e => e.target.select()} /><Note>Copy it into the Open a URL tab. It works for anyone who has it, with your permissions, until it expires.</Note></>}
       </Panel>}
       <Panel title="Upload text object">
-        <Form keep submit="Upload" onSubmit={d => run(s => s3.putObject(s, open.name, text(d, 'key'), String(d.get('body')), Date.now(), text(d, 'class') as s3.StorageClass), 's3:PutObject', arn(open.name, text(d, 'key')))}>
+        <Form keep submit="Upload" onSubmit={d => run(s => s3.uploadObject(s, open.name, text(d, 'key'), String(d.get('body')), text(d, 'class') as s3.StorageClass, { key: text(d, 'mode') === 'ssec' ? text(d, 'secret') || '-' : undefined, clientKey: text(d, 'mode') === 'client' ? text(d, 'secret') || 'my-app-key' : undefined, acl: d.has('public') ? 'public-read' : undefined }), 's3:PutObject', arn(open.name, text(d, 'key')))}>
           <Field label="Key"><input name="key" defaultValue="hello.txt" autoCapitalize="off" /></Field>
           <Field label="Content"><textarea name="body" rows={4} defaultValue="Hello from Cloudstep" /></Field>
           <Field label="Storage class"><Options name="class" items={classes} /></Field>
+          <Field label="Encryption"><Options name="mode" items={[['', `Bucket default (${open.encryption ?? 'SSE-S3'})`], ['ssec', 'SSE-C · S3 encrypts with my own key'], ['client', 'Client-side · my app encrypts before the upload']]} /></Field>
+          <Field label="Key for SSE-C or client-side encryption" hint="SSE-C needs exactly 32 characters and HTTPS."><input name="secret" autoCapitalize="off" /></Field>
+          {open.acls && <Check name="public" label="Public read, with an ACL" />}
         </Form>
+        <Note>For large files, use <a href="#/s3-features/multipart">multipart upload</a>.</Note>
       </Panel>
     </>
   )
@@ -90,9 +98,10 @@ function Properties({ open }: { open: s3.Bucket }) {
   return (
     <>
       <Panel title="Bucket versioning" actions={<button onClick={() => perform('Versioning updated.', s => s3.setVersioning(s, open.name, !open.versioning), 's3:PutBucketVersioning', arn(open.name))}>{open.versioning ? 'Suspend' : 'Enable'}</button>}><p>{open.versioning ? 'Enabled. Overwritten and deleted objects keep their older versions.' : 'Off. Overwriting or deleting an object is permanent.'}</p></Panel>
+      <Panel title="MFA Delete" actions={<button onClick={() => perform('MFA Delete updated.', s => s3.setMfaDelete(s, open.name, !open.mfaDelete), 's3:PutBucketVersioning', arn(open.name))}>{open.mfaDelete ? 'Turn off' : 'Turn on'}</button>}><p>{open.mfaDelete ? 'On. Only the root user with MFA can delete versions for ever or suspend versioning.' : 'Off. When it is on, MFA is needed to delete a version for ever or to suspend versioning.'}</p><Note>In AWS, only the root user can change this, with the CLI. It needs versioning.</Note></Panel>
       <Panel title="Default encryption">
-        <Form keep submit="Save encryption" onSubmit={d => run(s => s3.setEncryption(s, open.name, text(d, 'encryption') as s3.Encryption), 's3:PutEncryptionConfiguration', arn(open.name))}><Field label="Encryption for new objects"><Options name="encryption" value={open.encryption ?? 'SSE-S3'} items={[['SSE-S3', 'SSE-S3 · keys managed by S3'], ['SSE-KMS', 'SSE-KMS · keys in AWS KMS']]} /></Field></Form>
-        <Note>Now: {open.encryption ?? 'SSE-S3'}. Existing objects keep their own encryption. KMS key permissions are not simulated.</Note>
+        <Form keep submit="Save encryption" onSubmit={d => run(s => s3.setEncryption(s, open.name, text(d, 'encryption') as s3.Encryption), 's3:PutEncryptionConfiguration', arn(open.name))}><Field label="Encryption for new objects"><Options name="encryption" value={open.encryption ?? 'SSE-S3'} items={[['SSE-S3', 'SSE-S3 · keys managed by S3'], ['SSE-KMS', 'SSE-KMS · keys in AWS KMS'], ['DSSE-KMS', 'DSSE-KMS · two layers with KMS keys']]} /></Field></Form>
+        <Note>Now: {open.encryption ?? 'SSE-S3'}. Existing objects keep their own encryption. With KMS, each upload and download calls the KMS API, which has a request limit. An S3 Bucket Key reduces those calls. To force encryption, use a bucket policy.</Note>
       </Panel>
       <Panel title="Static website hosting" actions={open.website && <button onClick={() => perform('Website hosting is off.', s => s3.setWebsite(s, open.name, undefined), 's3:DeleteBucketWebsite', arn(open.name))}>Turn off</button>}>
         <p>{open.website ? <>On: <code>{s3.websiteUrl(open)}</code></> : 'Off.'}</p>
@@ -112,10 +121,11 @@ function Permissions({ state, open }: { state: State; open: s3.Bucket }) {
   return (
     <>
       <Panel title="Block Public Access" actions={<button onClick={() => { if (!blocked || confirm('Allow public access to this bucket? Do this only for public content such as a website.')) perform('Block Public Access updated.', s => s3.setBlockPublic(s, open.name, !blocked), 's3:PutBucketPublicAccessBlock', arn(open.name)) }}>{blocked ? 'Turn off' : 'Turn on'}</button>}><p>{blocked ? 'On. Public policies are refused, and an existing public policy has no effect for visitors.' : 'Off. A bucket policy can make objects public.'}</p></Panel>
+      <Panel title="Object Ownership" actions={<button onClick={() => perform('Object Ownership updated.', s => s3.setAcls(s, open.name, !open.acls), 's3:PutBucketOwnershipControls', arn(open.name))}>{open.acls ? 'Turn ACLs off' : 'Turn ACLs on'}</button>}><p>{open.acls ? 'ACLs are on. Each object can have its own access list.' : 'ACLs are off (recommended). Only policies control access.'}</p></Panel>
       <Panel title="Bucket policy" actions={<><button onClick={() => setDraft(example(open.name))}>Public read example</button><button onClick={() => setDraft(httpsOnly(open.name))}>HTTPS only example</button></>}>
         <Form keep submit="Save policy" onSubmit={() => run(s => s3.setBucketPolicy(s, open.name, draft), draft.trim() ? 's3:PutBucketPolicy' : 's3:DeleteBucketPolicy', arn(open.name))}><Field label="Policy JSON" hint="Leave it empty to delete the policy."><textarea rows={14} spellCheck={false} value={draft} onChange={e => setDraft(e.target.value)} /></Field></Form>
         <p>{open.policy ? 'A policy is saved.' : 'No policy is saved.'}</p>
-        <Note>Principals are "*" or users and roles in this account. An explicit deny here overrides any IAM policy. ACLs and access from other accounts are not built.</Note>
+        <Note>Principals are "*" or users and roles in this account. An explicit deny here overrides any IAM policy. Principals of the practice partner account 210987654321 also work.</Note>
       </Panel>
     </>
   )
@@ -148,7 +158,7 @@ function Management({ state, open }: { state: State; open: s3.Bucket }) {
         </Form>
         <Note>Only objects uploaded after the rule are copied, and copies are not copied again to a third bucket. The replication role is assumed.</Note>
       </Panel>
-      <Note>Events, access points, Object Lock, CORS, access logs, batch jobs and Storage Lens are in <a href="#/s3-features">S3 features</a>. Real multipart uploads are not built.</Note>
+      <Note>Events, access points, Object Lock, CORS, access logs, batch jobs and Storage Lens are in <a href="#/s3-features">S3 features</a>.</Note>
     </>
   )
 }

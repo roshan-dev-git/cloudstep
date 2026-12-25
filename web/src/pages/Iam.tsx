@@ -122,6 +122,7 @@ function Account({ state }: { state: State }) {
   return (
     <>
       <h1>Account settings</h1>
+      <Panel title="Root user" actions={<button onClick={() => { if (state.session?.kind !== 'root') return void perform('', () => { throw new Error('Only the root user can change its own MFA.') }); perform(state.rootMfa ? 'Root MFA is off.' : 'Root MFA is on.', s => ({ ...s, rootMfa: !s.rootMfa })) }}>{state.rootMfa ? 'Turn MFA off' : 'Turn MFA on'}</button>}><p>MFA on the root user: <b className={state.rootMfa ? '' : 'bad'}>{state.rootMfa ? 'On' : 'Off'}</b>. Always turn it on, make no root access keys, and use an IAM user or role for daily work. S3 MFA Delete also needs it.</p></Panel>
       <Panel title="Password policy"><Form keep submit="Save changes" onSubmit={d => run(s => setPasswordPolicy(s, { length: num(d, 'length'), upper: d.has('upper'), lower: d.has('lower'), number: d.has('number'), symbol: d.has('symbol'), expireDays: num(d, 'expire') }), 'iam:UpdateAccountPasswordPolicy')}>
         <Field label="Minimum length"><input name="length" type="number" defaultValue={p.length} /></Field><Check name="upper" label="Require an uppercase letter" on={p.upper} /><Check name="lower" label="Require a lowercase letter" on={p.lower} /><Check name="number" label="Require a number" on={p.number} /><Check name="symbol" label="Require a symbol" on={p.symbol} />
         <Field label="Passwords expire after (days)" hint="0 means never."><input name="expire" type="number" defaultValue={p.expireDays} /></Field></Form></Panel>

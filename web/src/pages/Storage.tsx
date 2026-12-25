@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { AZS, addRule, createKeyPair, createSecurityGroup, deleteSecurityGroup, removeRule, setEgress, type State } from '../model'
-import { VOLUME_TYPES, archiveSnapshot, attachVolume, copySnapshot, createImage, createSnapshot, createVolume, deleteSnapshot, deleteVolume, deregisterImage, detachVolume, modifyVolume, recoverSnapshot, restoreTier, setDeleteOnTermination, setRecycleBin, type VolumeType } from '../sim/storage'
+import { VOLUME_TYPES, archiveSnapshot, attachVolume, copySnapshot, createImage, createSnapshot, createVolume, deleteSnapshot, deleteVolume, deregisterImage, detachVolume, modifyVolume, recoverSnapshot, restoreTier, setDeleteOnTermination, setRecycleBin, share, type VolumeType } from '../sim/storage'
 import { perform, run } from '../store'
 import { Actions, Check, Drawer, Facts, Field, Form, Note, Options, Panel, Status, Table, all, go, num, text } from '../ui'
 
@@ -58,6 +58,10 @@ export function Volumes({ state }: { state: State }) {
   )
 }
 
+const askShare = (id: string, now?: string) => {
+  const to = prompt('Share with an account ID (the practice partner is 210987654321), or type public. Leave empty to stop sharing.', now ?? '210987654321')
+  if (to !== null) perform(to.trim() ? 'Sharing updated. For an encrypted copy, share the KMS key too.' : 'Sharing stopped.', s => share(s, id, to.trim()), id.startsWith('ami') ? 'ec2:ModifyImageAttribute' : 'ec2:ModifySnapshotAttribute')
+}
 export function Snapshots({ state }: { state: State }) {
   const [selected, setSelected] = useState('')
   const live = state.snapshots.filter(x => !x.deleted), bin = state.snapshots.filter(x => x.deleted), x = live.find(y => y.id === selected)
@@ -66,13 +70,14 @@ export function Snapshots({ state }: { state: State }) {
       <h1>Snapshots</h1>
       <Panel title={`Snapshots (${live.length})`} actions={<Actions disabled={!x} items={x ? [
         ['Create volume from snapshot', () => go('ec2/volumes')],
+        ['Share snapshot', () => askShare(x.id, x.shared)],
         ['Copy snapshot, encrypted', () => perform('Encrypted copy started.', s => copySnapshot(s, x.id, true), 'ec2:CopySnapshot')],
         ['Copy snapshot', () => perform('Copy started.', s => copySnapshot(s, x.id, false), 'ec2:CopySnapshot')],
         ['Archive snapshot', () => perform('Snapshot archived.', s => archiveSnapshot(s, x.id), 'ec2:ModifySnapshotTier'), x.tier !== 'standard'],
         ['Restore from archive', () => perform('Restore started. AWS takes 24 to 72 hours. The simulator takes 15 seconds.', s => restoreTier(s, x.id), 'ec2:RestoreSnapshotTier'), x.tier !== 'archive'],
         ['Delete snapshot', () => { if (confirm(`Delete ${x.id}?`)) perform(state.binDays ? 'Moved to the recycle bin.' : 'Snapshot deleted.', s => deleteSnapshot(s, x.id), 'ec2:DeleteSnapshot') }],
       ] : []} />}>
-        <Table head={['Name', 'Snapshot ID', 'Size', 'State', 'Tier', 'Encryption', 'Started']} empty="No snapshots." rows={live.map(y => ({ key: y.id, selected: y.id === selected, onClick: () => setSelected(y.id), cells: [y.name || '–', <button className="link">{y.id}</button>, y.size + ' GiB', <Status value={y.state} />, <Status value={y.tier} />, y.encrypted ? 'Encrypted' : 'Not encrypted', new Date(y.since).toLocaleString()] }))} />
+        <Table head={['Name', 'Snapshot ID', 'Size', 'State', 'Tier', 'Encryption', 'Started']} empty="No snapshots." rows={live.map(y => ({ key: y.id, selected: y.id === selected, onClick: () => setSelected(y.id), cells: [(y.name || '–') + (y.shared ? ` (shared: ${y.shared})` : ''), <button className="link">{y.id}</button>, y.size + ' GiB', <Status value={y.state} />, <Status value={y.tier} />, y.encrypted ? 'Encrypted' : 'Not encrypted', new Date(y.since).toLocaleString()] }))} />
       </Panel>
       <Drawer title="Create snapshot">
         <Form submit="Create snapshot" onSubmit={d => run(s => createSnapshot(s, text(d, 'volume'), text(d, 'name')), 'ec2:CreateSnapshot')}>
@@ -93,8 +98,8 @@ export function Images({ state }: { state: State }) {
     <>
       <h1>Amazon Machine Images (AMIs)</h1>
       <Panel title={`Owned by me (${state.images.length})`}>
-        <Table head={['Name', 'AMI ID', 'Based on', 'State', 'Snapshot', 'Actions']} empty="No AMIs yet. Create one from an instance." rows={state.images.map(m => ({ key: m.id, cells: [m.name, m.id, m.base, <Status value={m.state} />, m.snapshotId,
-          <button onClick={() => { if (confirm(`Deregister ${m.name}? Its snapshot stays.`)) perform('AMI deregistered.', s => deregisterImage(s, m.id), 'ec2:DeregisterImage') }}>Deregister</button>] }))} />
+        <Table head={['Name', 'AMI ID', 'Based on', 'State', 'Snapshot', 'Actions']} empty="No AMIs yet. Create one from an instance." rows={state.images.map(m => ({ key: m.id, cells: [m.name + (m.shared ? ` (shared: ${m.shared})` : ''), m.id, m.base, <Status value={m.state} />, m.snapshotId,
+          <span className="row"><button onClick={() => askShare(m.id, m.shared)}>Share</button><button onClick={() => { if (confirm(`Deregister ${m.name}? Its snapshot stays.`)) perform('AMI deregistered.', s => deregisterImage(s, m.id), 'ec2:DeregisterImage') }}>Deregister</button></span>] }))} />
       </Panel>
       <Drawer title="Create image from instance" open={!state.images.length}>
         <Form submit="Create image" onSubmit={d => run(s => createImage(s, text(d, 'instance'), text(d, 'name')), 'ec2:CreateImage')}>

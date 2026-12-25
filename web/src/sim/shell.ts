@@ -1,5 +1,7 @@
 // CloudShell engine, moved from cloudshell.js. It only runs the simulated commands listed here.
 // Nothing executes on a computer and nothing contacts AWS.
+import { cli, cliOperations, cliServices } from '../svc/api'
+import { Ctx } from '../svc/kit'
 import { AMIS, AZS, SHELL_HOME, TYPES, addRule, createKeyPair, createSecurityGroup, createSubnet, createVpc, must, need, type Instance, type SecurityGroup, type Shell, type State, type Subnet, type Vpc } from '../model'
 import { arnOf, authorize, createAccessKey, createUser, deleteAccessKey, deleteUser, keyIdentity, roleArn, setKeyActive, updateUser, userArn, ACCOUNT, policies, type Session } from './iam'
 import { attachVolume, createSnapshot, createVolume, deleteSnapshot, deleteVolume, detachVolume, type VolumeType } from './storage'
@@ -23,6 +25,10 @@ export const newTerm = (): Term => ({
 export const prompt = (t: Term) => t.label?.() ?? t.cwd.replace(SHELL_HOME, '~') + ' $'
 
 export const LABS: Record<string, string[]> = {
+  'Queue and topic': ['aws sqs create-queue --queue-name orders', 'export Q=$(aws sqs get-queue-url --queue-name orders --query QueueUrl --output text)', 'aws sqs send-message --queue-url $Q --message-body "order 1"', 'aws sqs receive-message --queue-url $Q', 'aws sns create-topic --name news', 'aws sns list-topics'],
+  'DynamoDB table': ['aws dynamodb create-table --table-name users --key-schema AttributeName=id,KeyType=HASH --billing-mode PAY_PER_REQUEST', "aws dynamodb put-item --table-name users --item '{\"id\":{\"S\":\"amy\"},\"score\":{\"N\":\"5\"}}'", "aws dynamodb get-item --table-name users --key '{\"id\":{\"S\":\"amy\"}}'", 'aws dynamodb scan --table-name users --query "Items[].id.S"'],
+  'Your own Lambda function': ["echo 'export const handler = async (event) => { console.log(event); return { hello: event.name } }' > index.mjs", 'aws lambda create-function --function-name hello --runtime nodejs22.x --handler index.handler --role none --zip-file fileb://index.mjs', "aws lambda invoke --function-name hello --payload '{\"name\":\"Amy\"}' out.json", 'cat out.json'],
+  'Settings and secrets': ['aws ssm put-parameter --name /app/dev/url --value db.example.com --type String', 'aws ssm get-parameter --name /app/dev/url --query Parameter.Value --output text', "aws secretsmanager create-secret --name dev/db --secret-string '{\"username\":\"app\",\"password\":\"practice-only\"}'", 'aws secretsmanager get-secret-value --secret-id dev/db'],
   'Store a file in S3': ['aws sts get-caller-identity', 'export BUCKET=cloudstep-practice-42', 'aws s3 mb s3://$BUCKET', 'echo "hello from CloudShell" > hello.txt', 'aws s3 cp hello.txt s3://$BUCKET/hello.txt', 'aws s3 ls s3://$BUCKET', 'aws s3 cp s3://$BUCKET/hello.txt -'],
   'Build a network': ['aws ec2 create-vpc --cidr-block 10.45.0.0/16', 'export VPC=$(aws ec2 describe-vpcs --query "Vpcs[-1].VpcId" --output text)', 'aws ec2 create-subnet --vpc-id $VPC --cidr-block 10.45.1.0/24', 'aws ec2 create-security-group --group-name web --description web --vpc-id $VPC', 'aws ec2 describe-subnets --output table'],
   'Make a subnet public': ['export VPC=$(aws ec2 describe-vpcs --query "Vpcs[-1].VpcId" --output text)', 'aws ec2 create-internet-gateway', 'export IGW=$(aws ec2 describe-internet-gateways --query "InternetGateways[-1].InternetGatewayId" --output text)', 'aws ec2 attach-internet-gateway --internet-gateway-id $IGW --vpc-id $VPC', 'aws ec2 create-route-table --vpc-id $VPC', 'export RTB=$(aws ec2 describe-route-tables --query "RouteTables[-1].RouteTableId" --output text)', 'aws ec2 create-route --route-table-id $RTB --destination-cidr-block 0.0.0.0/0 --gateway-id $IGW', 'export SUBNET=$(aws ec2 describe-subnets --query "Subnets[-1].SubnetId" --output text)', 'aws ec2 associate-route-table --route-table-id $RTB --subnet-id $SUBNET', 'aws ec2 modify-subnet-attribute --subnet-id $SUBNET --map-public-ip-on-launch', 'aws ec2 describe-route-tables --output table'],
@@ -39,11 +45,8 @@ export const SERVICES: Record<string, string> = {
   iam: 'list-roles list-users list-groups list-policies get-role create-user delete-user attach-user-policy detach-user-policy list-attached-user-policies create-access-key list-access-keys update-access-key delete-access-key',
   elbv2: 'describe-load-balancers describe-target-groups describe-target-health', autoscaling: 'describe-auto-scaling-groups set-desired-capacity',
   efs: 'describe-file-systems', rds: 'describe-db-instances describe-db-snapshots create-db-snapshot stop-db-instance start-db-instance reboot-db-instance', route53: 'list-hosted-zones list-resource-record-sets list-health-checks',
-  lambda: 'list-functions', sqs: 'list-queues', sns: 'list-topics', dynamodb: 'list-tables', cloudformation: 'list-stacks', cloudwatch: 'describe-alarms', ecs: 'list-clusters', eks: 'list-clusters',
 }
 export const BUILTINS = 'help clear pwd ls cd mkdir touch cat echo rm cp mv whoami date env export unset history head tail grep wc aws'.split(' ')
-/** Services with no resources in the React version yet. Their lists are always empty. */
-const EMPTY: Record<string, string> = { lambda: 'Functions', sqs: 'QueueUrls', sns: 'Topics', dynamodb: 'TableNames', cloudformation: 'StackSummaries', cloudwatch: 'MetricAlarms', ecs: 'clusterArns', eks: 'clusters' }
 const FLAGS: Record<string, string> = {
   'create-internet-gateway': 'tag-specifications',
   'attach-internet-gateway': 'internet-gateway-id vpc-id',
@@ -140,8 +143,40 @@ const PREFIX: Record<string, string> = { elbv2: 'elasticloadbalancing', efs: 'el
 const S3_ACTIONS: Record<string, string> = { 'list-buckets': 'ListAllMyBuckets', 'head-bucket': 'ListBucket', 'list-objects-v2': 'ListBucket', 'head-object': 'GetObject', 'get-public-access-block': 'GetBucketPublicAccessBlock', 'put-public-access-block': 'PutBucketPublicAccessBlock', 'get-bucket-encryption': 'GetEncryptionConfiguration', 'get-bucket-lifecycle-configuration': 'GetLifecycleConfiguration', 'get-bucket-replication': 'GetReplicationConfiguration' }
 const pascal = (op: string) => op.split('-').map(w => (['db'].includes(w) ? 'DB' : w[0].toUpperCase() + w.slice(1))).join('')
 
+/** True when the general command runner in svc/api.ts handles this command. */
+const isGeneral = (svc = '', op = '') => !Object.hasOwn(SERVICES, svc) ? cliServices().includes(svc) : svc !== 'configure' && svc !== 's3' && !SERVICES[svc].split(' ').includes(op) && cliOperations(svc).includes(op)
+const operations = (svc: string) => [...new Set([...(SERVICES[svc]?.split(' ') ?? []), ...(svc === 'configure' || svc === 's3' ? [] : cliOperations(svc))])]
+function identity(t: Term, h: Host): Session {
+  const s = h.get(), now = Date.now(), who: Session = t.keyId ? keyIdentity(s, t.keyId, t.secret, now) : s.session ?? fail('You are signed out of the console.')
+  if (t.keyId) h.set({ ...s, accessKeys: s.accessKeys.map(k => (k.id === t.keyId ? { ...k, lastUsed: now } : k)) })
+  return who
+}
+function general(t: Term, h: Host, args: string[]): string {
+  const flags = new Map<string, string[]>(), pos: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--help') { pos.push('help'); continue }
+    if (!args[i].startsWith('--')) { pos.push(args[i]); continue }
+    const [flag, ...value] = args[i].slice(2).split('='), list = value.length ? [value.join('=')] : []
+    if (!value.length) while (i + 1 < args.length && !args[i + 1].startsWith('--') && !(pos[0] === 'lambda' && pos[1] === 'invoke' && list.length)) list.push(args[++i])
+    flags.set(flag, list.map(v => (/^fileb?:\/\//.test(v) ? readFile(h, pathOf(t, v.replace(/^fileb?:\/\//, ''))) : v)))
+  }
+  const [svc, op, x] = pos, one = (k: string) => { const v = flags.get(k)?.[0]; flags.delete(k); return v }
+  if (!op || op === 'help') return `aws ${svc} <operation>\n` + operations(svc).join('\n')
+  for (const k of ['no-cli-pager', 'cli-binary-format']) flags.delete(k)
+  const query = one('query'), mode = one('output') || 'json'; need((one('region') ?? REGION) === REGION, 'Only ap-south-1 is simulated.'); need(['json', 'text', 'table'].includes(mode), 'Choose json, text or table.')
+  const who = identity(t, h), before = h.get(), c = new Ctx({ ...before, session: who }, Date.now()), allow = (action: string) => authorize(before, action, '*', who)
+  let out: any
+  if (svc === 'logs' && op === 'tail') { need(x, 'Usage: aws logs tail /aws/lambda/my-function'); return cli(c, 'logs', 'filter-log-events', new Map([['log-group-name', [x]]]), allow).events.map((e: any) => `${new Date(e.timestamp).toISOString()} ${e.message}`).join('\n') }
+  out = cli(c, svc, op, flags, allow)
+  if (!/^(list|describe|get|scan|query|help)/.test(op)) c.log(`${op.split('-').map(w => w[0].toUpperCase() + w.slice(1)).join('')} ${flags.get('name')?.[0] ?? [...flags.values()][0]?.[0]?.slice(0, 60) ?? ''}`)
+  h.set({ ...c.s, session: before.session })
+  if (svc === 'lambda' && op === 'invoke') { const { Payload, ...rest } = out; if (x && Payload !== undefined) writeFile(h, pathOf(t, x), Payload); out = x ? rest : out }
+  if (out === undefined || out === null || (typeof out === 'object' && !Object.keys(out).length)) return ''
+  return typeof out === 'string' && mode === 'json' && !query ? out : format(project(out, query), mode)
+}
 function aws(t: Term, h: Host, args: string[]): string {
   if (args.includes('--version')) return 'aws-cli/2 (Cloudstep simulator)'
+  if (isGeneral(args[0], args[1])) return general(t, h, args)
   const opts = new Map<string, string>(), pos: string[] = []
   for (let i = 0; i < args.length; i++) {
     const k = args[i]
@@ -156,10 +191,10 @@ function aws(t: Term, h: Host, args: string[]): string {
   }
   let [svc, op, x, y] = pos
   const opt = (k: string) => opts.get(k), req = (k: string) => opt(k) || fail('Missing required parameter --' + k)
-  if (!svc || svc === 'help') return 'AWS CLI · supported services\n' + Object.keys(SERVICES).join('  ') + '\nTry aws ec2 help'
+  if (!svc || svc === 'help') return 'AWS CLI · supported services\n' + [...new Set([...Object.keys(SERVICES), ...cliServices()])].join('  ') + '\nTry aws ec2 help'
   need(Object.hasOwn(SERVICES, svc), 'Unsupported service. Run aws help.')
   if (x === 'help' && Object.hasOwn(FLAGS, op)) return `Training flags for ${op}: ${FLAGS[op].split(' ').map(f => '--' + f).join(' ')}${op === 'run-instances' ? '\nUse --image-id ami-lab-linux or one of your own AMI IDs, one subnet and one security group.' : ''}`
-  if (!op || op === 'help' || x === 'help') return `aws ${svc} <operation>\n` + SERVICES[svc].split(' ').join('\n')
+  if (!op || op === 'help' || x === 'help') return `aws ${svc} <operation>\n` + operations(svc).join('\n')
   need(SERVICES[svc].split(' ').includes(op), `Unsupported operation. Try aws ${svc} help`)
   const valid = ['region', 'output', 'query', ...(FLAGS[op] ?? '').split(' ')]
   for (const k of opts.keys()) need(valid.includes(k), `Unsupported option --${k}. Try aws ${svc} ${op} help`)
@@ -305,7 +340,7 @@ function aws(t: Term, h: Host, args: string[]): string {
     if (op === 'list-hosted-zones') out = { HostedZones: st.zones.map(z => ({ Id: '/hostedzone/' + z.id, Name: z.name + '.', Config: { PrivateZone: z.isPrivate } })) }
     else if (op === 'list-health-checks') out = { HealthChecks: st.healthChecks.map(q => ({ Id: q.id, Name: q.name })) }
     else { const id = req('hosted-zone-id').split('/').pop(); must(st.zones, z => z.id === id, 'NoSuchHostedZone'); out = { ResourceRecordSets: st.records.filter(r => r.zoneId === id).map(r => ({ Name: r.name + '.', Type: r.type, TTL: r.alias ? undefined : r.ttl, ResourceRecords: r.values.map(Value => ({ Value })) })) } }
-  } else out = { [EMPTY[svc]]: [] }
+  }
   return format(project(out, opt('query')), mode)
 }
 
@@ -525,7 +560,7 @@ export function submit(t: Term, h: Host, line: string) {
 /** Tab completion: the completed line, or the choices when there is more than one. */
 export function complete(t: Term, h: Host, line: string): { line: string; choices: string[] } {
   const parts = line.split(/\s+/), last = parts.pop() ?? '', { dirs, files } = h.get().shell
-  const choices = !parts.length ? BUILTINS : parts[0] === 'aws' && parts.length === 1 ? Object.keys(SERVICES) : parts[0] === 'aws' && parts.length === 2 && Object.hasOwn(SERVICES, parts[1]) ? SERVICES[parts[1]].split(' ')
+  const choices = !parts.length ? BUILTINS : parts[0] === 'aws' && parts.length === 1 ? [...new Set([...Object.keys(SERVICES), ...cliServices()])] : parts[0] === 'aws' && parts.length === 2 && (Object.hasOwn(SERVICES, parts[1]) || cliServices().includes(parts[1])) ? operations(parts[1])
     : last.startsWith('s3:') ? h.get().buckets.map(b => `s3://${b.name}/`) : [...dirs, ...Object.keys(files)].filter(k => parentOf(k) === t.cwd).map(baseName)
   const hits = choices.filter(c => c.startsWith(last))
   return hits.length === 1 ? { line: line.slice(0, line.length - last.length) + hits[0] + (hits[0].endsWith('/') ? '' : ' '), choices: [] } : { line, choices: hits }

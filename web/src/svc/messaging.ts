@@ -210,7 +210,7 @@ function sendMail(c: Ctx, i: Item, to: string, subject: string, text: string) {
   c.patch(i.id, { mails: [{ Time: time(c.now), To: to, Subject: subject, Body: clip(text, 80) }, ...i.d.mails].slice(0, 30) })
   return 'Email to ' + to + ' accepted (simulated).'
 }
-function publish(c: Ctx, i: Item, subject: string, message: string, attributes: any): string {
+export function publish(c: Ctx, i: Item, subject: string, message: string, attributes: any): string {
   const out: string[] = []
   const wrap = Object.fromEntries(Object.entries(attributes).map(([k, v]) => [k, v]))
   for (const x of i.d.subs) {

@@ -48,7 +48,7 @@ export interface KeyPair { id: string; name: string }
 export interface Shell { files: Record<string, string>; dirs: string[]; history: string[]; done: string[] }
 export interface State {
   vpcs: Vpc[]; subnets: Subnet[]; groups: SecurityGroup[]; instances: Instance[]; keyPairs: KeyPair[]; buckets: Bucket[]; events: string[]
-  users: IamUser[]; userGroups: IamGroup[]; roles: Role[]; customPolicies: Policy[]; accessKeys: AccessKey[]; passwordPolicy: PasswordPolicy; session: Session | null
+  users: IamUser[]; userGroups: IamGroup[]; roles: Role[]; customPolicies: Policy[]; accessKeys: AccessKey[]; passwordPolicy: PasswordPolicy; session: Session | null; /** MFA on the root user. */ rootMfa?: boolean
   volumes: Volume[]; snapshots: Snapshot[]; images: Image[]; fileSystems: FileSystem[]; binDays: number
   loadBalancers: LoadBalancer[]; targetGroups: TargetGroup[]; templates: LaunchTemplate[]; asgs: AutoScalingGroup[]
   databases: Database[]; dbSnapshots: DbSnapshot[]

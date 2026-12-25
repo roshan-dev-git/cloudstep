@@ -1,5 +1,6 @@
 import { groupsOf, AZS, allows, hash, log, must, need, wholeNumber, type State } from '../model'
 import { evaluateRole } from './iam'
+import { runSql } from '../svc/sql'
 import { aclBlock } from './network'
 
 export const ENGINES: Record<string, { port: number; replicas: boolean }> = {
@@ -129,6 +130,19 @@ export function insertRow(s: State, id: string, text: string, now = Date.now()):
 export function removeRow(s: State, id: string, row: number, now = Date.now()): State {
   need(!available(s, id).replicaOf, 'ERROR 1290 (HY000): the server is running with the --read-only option.')
   return log(change(s, id, x => ({ ...x, rows: x.rows.map(r => (r.id === row && r.removed === undefined ? { ...r, removed: now } : r)) })), 'DELETE from ' + id, now)
+}
+/** SQL on the practice table orders(id, item, created). */
+export function runQuery(s: State, id: string, text: string, now = Date.now()): { state: State; rows: any[]; note: string } {
+  const d = available(s, id), seen = visibleRows(s, d, now), old = seen.map(r => ({ id: r.id, item: r.text, created: new Date(r.at).toISOString() }))
+  const r = runSql(text, { orders: old })
+  if (!r.write) return { state: s, rows: r.rows, note: r.note }
+  need(!d.replicaOf, 'ERROR: cannot run this on a read replica. It is read-only.')
+  need(r.table === 'orders' && r.tables.orders, 'This practice database has one table: orders (id, item, created). Aurora lets you create your own tables.')
+  let next = Math.max(0, ...d.rows.map(x => x.id)); const rows = r.tables.orders, keep = rows.filter(x => old.includes(x)).map(x => x.id)
+  const fresh = rows.filter(x => !old.includes(x)).map(x => ({ id: Number(x.id) || ++next, text: String(x.item ?? ''), at: now }))
+  need(fresh.every(x => x.text && x.text.length <= 200), 'ERROR: column "item" needs a text of at most 200 characters.')
+  need(!fresh.some(x => keep.includes(x.id)), 'ERROR: duplicate entry for key PRIMARY.'); need(rows.length <= 200, 'This practice table is full.')
+  return { state: log(change(s, id, x => ({ ...x, rows: [...x.rows.map(y => (y.removed === undefined && !keep.includes(y.id) ? { ...y, removed: now } : y)), ...fresh] })), `${r.note} on ${id}`, now), rows: [], note: r.note }
 }
 /** Loads sample data. Storage autoscaling grows the disk when less than 10% is free. */
 export function importData(s: State, id: string, gib: number, now = Date.now()): State {

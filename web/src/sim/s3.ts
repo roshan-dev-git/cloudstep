@@ -4,7 +4,7 @@ import { ACCOUNT, arnOf, decide, matches, roleArn } from './iam'
 import type { Session } from './iam'
 
 export type StorageClass = 'STANDARD' | 'INTELLIGENT_TIERING' | 'STANDARD_IA' | 'ONEZONE_IA' | 'GLACIER_IR' | 'GLACIER' | 'DEEP_ARCHIVE'
-export type Encryption = 'SSE-S3' | 'SSE-KMS'
+export type Encryption = 'SSE-S3' | 'SSE-KMS' | 'DSSE-KMS'
 export interface ObjectVersion { body: string; modified: number; storageClass?: StorageClass; /** When a newer version replaced this one. */ since?: number }
 /** Older versions are kept newest first. A deleted object in a versioned bucket keeps its versions behind a delete marker. */
 export interface S3Object {
@@ -12,11 +12,14 @@ export interface S3Object {
   storageClass?: StorageClass; encryption?: Encryption
   /** A temporary copy of an archived object. */ restore?: { ready: number; until: number }
   replication?: 'PENDING' | 'COMPLETED' | 'REPLICA'; changed?: number
+  /** SSE-C: only a mark of the key is kept, like AWS does. */ customerKey?: string
+  /** The app encrypted the data before the upload. */ clientSide?: boolean
+  acl?: 'public-read'; tags?: string
 }
 export interface LifecycleRule { id: string; prefix: string; transitions: { days: number; to: StorageClass }[]; /** 0 means never. */ expireDays: number; noncurrentDays: number }
 export interface Bucket {
   name: string; created: number; objects: S3Object[]; versioning?: boolean; region?: string
-  /** Block Public Access is on unless this is false. */ blockPublic?: boolean
+  /** Block Public Access is on unless this is false. */ blockPublic?: boolean; /** Object Ownership: ACLs are off unless this is true. */ acls?: boolean; mfaDelete?: boolean
   policy?: string; website?: { index: string; error: string }; lifecycle?: LifecycleRule[]; encryption?: Encryption
   replication?: { to: string; prefix: string; deleteMarkers: boolean }
 }
@@ -71,10 +74,12 @@ export function restoreVersion(s: State, bucket: string, key: string, index: num
   need(!['GLACIER', 'DEEP_ARCHIVE'].includes(classOf(version)), 'InvalidObjectState: this version is archived.')
   return putObject(s, bucket, key, version.body, now, version.storageClass)
 }
-export const purgeObject = (s: State, bucket: string, key: string, now = Date.now()): State => log(inBucket(s, bucket, b => ({ ...b, objects: b.objects.filter(o => o.key !== key) })), 'DeleteObjectVersion ' + bucket + '/' + key, now)
+const guardMfa = (s: State, bucket: string) => { if (s.buckets.find(b => b.name === bucket)?.mfaDelete) rootMfa(s) }
+export const purgeObject = (s: State, bucket: string, key: string, now = Date.now()): State => (guardMfa(s, bucket), log(inBucket(s, bucket, b => ({ ...b, objects: b.objects.filter(o => o.key !== key) })), 'DeleteObjectVersion ' + bucket + '/' + key, now))
 export function setVersioning(s: State, bucket: string, versioning: boolean, now = Date.now()): State {
   need(versioning || !s.buckets.some(b => (b.name === bucket && b.replication) || b.replication?.to === bucket), 'InvalidBucketState: replication needs versioning. Remove the replication rule first.')
-  return log(inBucket(s, bucket, b => ({ ...b, versioning })), 'PutBucketVersioning ' + bucket, now)
+  if (!versioning) guardMfa(s, bucket)
+  return log(inBucket(s, bucket, b => ({ ...b, versioning, ...(versioning ? {} : { mfaDelete: false }) })), 'PutBucketVersioning ' + bucket, now)
 }
 export function deleteBucket(s: State, name: string, now = Date.now()): State {
   need(!s.buckets.find(b => b.name === name)?.objects.length, 'Empty the bucket first, including deleted objects that still have versions.')
@@ -239,6 +244,44 @@ export function bucketDecision(s: State, who: Session, action: string, resource:
 // ---- URLs ----
 export const objectUrl = (b: Bucket, key: string) => `https://${b.name}.s3.${b.region ?? REGIONS[0]}.amazonaws.com/${key.split('/').map(encodeURIComponent).join('/')}`
 export const websiteUrl = (b: Bucket) => `http://${b.name}.s3-website.${b.region ?? REGIONS[0]}.amazonaws.com/`
+const keyMark = (key: string) => hash('sse-c:' + key).toString(16)
+export interface UploadOptions { /** SSE-C key, sent with every request. */ key?: string; /** Encrypt in the app before the upload. */ clientKey?: string; acl?: 'public-read' }
+/** A simple cipher, so the stored text is unreadable. Real apps use AES-256. */
+const scramble = (text: string, key: string, back = false) => {
+  const code = (n: number) => hash(key + n) % 95
+  return [...text].map((c, n) => { const x = c.charCodeAt(0); return x < 32 || x > 126 ? c : String.fromCharCode(32 + ((x - 32 + (back ? 95 - code(n) : code(n))) % 95)) }).join('')
+}
+export function uploadObject(s: State, bucket: string, key: string, body: string, storageClass: StorageClass, extra: UploadOptions, now = Date.now()): State {
+  const b = must(s.buckets, x => x.name === bucket, 'NoSuchBucket: ' + bucket)
+  need(!extra.key || extra.key.length === 32, 'InvalidArgument: an SSE-C key has 256 bits. Enter exactly 32 characters.')
+  need(!extra.acl || b.acls, 'AccessControlListNotSupported: the bucket does not allow ACLs. Object Ownership is "Bucket owner enforced".')
+  need(!extra.acl || b.blockPublic === false, 'AccessDenied: public ACLs are blocked by S3 Block Public Access.')
+  const next = putObject(s, bucket, key, extra.clientKey ? scramble(body, extra.clientKey) : body, now, storageClass)
+  return inObject(next, bucket, key, { ...(extra.key ? { customerKey: keyMark(extra.key), encryption: undefined } : {}), ...(extra.clientKey ? { clientSide: true } : {}), ...(extra.acl ? { acl: extra.acl } : {}) })
+}
+export const openClientSide = (body: string, key: string) => scramble(body, key, true)
+export const isLocked = (o: S3Object, key: string) => !!o.customerKey && keyMark(key) !== o.customerKey
+export function setAcls(s: State, bucket: string, acls: boolean, now = Date.now()): State { return log(inBucket(s, bucket, b => ({ ...b, acls })), 'PutBucketOwnershipControls ' + bucket, now) }
+export function setObjectAcl(s: State, bucket: string, key: string, acl: 'public-read' | undefined, now = Date.now()): State {
+  const b = must(s.buckets, x => x.name === bucket, 'NoSuchBucket: ' + bucket); live(s, bucket, key)
+  need(b.acls, 'AccessControlListNotSupported: turn on ACLs under Permissions, Object Ownership.')
+  need(!acl || b.blockPublic === false, 'AccessDenied: public ACLs are blocked by S3 Block Public Access.')
+  return log(inObject(s, bucket, key, { acl }), `PutObjectAcl ${bucket}/${key}`, now)
+}
+const rootMfa = (s: State) => need(s.session?.kind === 'root' && s.rootMfa, 'AccessDenied: only the root user with MFA can do this. Turn on root MFA on the IAM dashboard first.')
+export function setMfaDelete(s: State, bucket: string, mfaDelete: boolean, now = Date.now()): State {
+  need(must(s.buckets, b => b.name === bucket, 'NoSuchBucket: ' + bucket).versioning, 'Turn on versioning first.')
+  rootMfa(s)
+  return log(inBucket(s, bucket, b => ({ ...b, mfaDelete })), 'PutBucketVersioning ' + bucket + ' · MFA Delete', now)
+}
+/** Byte-range fetch, such as bytes=0-99 or bytes=-50. */
+export function readRange(o: S3Object, range: string): { part: string; header: string } {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim()), size = o.body.length
+  need(m && (m[1] || m[2]), 'Use a range such as bytes=0-99, bytes=100- or bytes=-50.')
+  const from = m![1] ? Number(m![1]) : Math.max(0, size - Number(m![2])), to = m![1] && m![2] ? Math.min(size - 1, Number(m![2])) : size - 1
+  need(from <= to, `InvalidRange: the object has ${size} bytes.`)
+  return { part: o.body.slice(from, to + 1), header: `206 Partial Content · Content-Range: bytes ${from}-${to}/${size}` }
+}
 const signature = (url: string) => (hash(url) * 7919).toString(16)
 /** A presigned URL carries the permissions of the identity that made it. */
 export function presign(s: State, bucket: string, key: string, seconds: number, now = Date.now(), who = s.session): string {
@@ -270,12 +313,14 @@ export function visit(s: State, text: string, now = Date.now(), ip = HOME_IP): P
       if (!decide(s, who, 's3:GetObject', arn).allowed) return fail(403, 'AccessDenied', 'The identity that signed this URL is not allowed to read the object.')
     } else {
       const answer = verdict(b, { arns: [], secure, ip }, 's3:GetObject', arn)
-      if (answer !== 'Allow') return fail(403, 'AccessDenied', answer === 'Deny' ? 'The bucket policy denies this request.' : b.blockPublic !== false ? 'The bucket is private, and Block Public Access is on.' : 'No bucket policy allows public reads.')
+      const byAcl = answer !== 'Deny' && b.acls && b.blockPublic === false && b.objects.some(x => x.key === k && !x.deleted && x.acl)
+      if (answer !== 'Allow' && !byAcl) return fail(403, 'AccessDenied', answer === 'Deny' ? 'The bucket policy denies this request.' : b.blockPublic !== false ? 'The bucket is private, and Block Public Access is on.' : 'No bucket policy allows public reads.')
     }
     const o = b.objects.find(x => x.key === k && !x.deleted)
     if (!o) return !query && verdict(b, { arns: [], secure, ip }, 's3:ListBucket', 'arn:aws:s3:::' + name) !== 'Allow' && !site ? fail(403, 'AccessDenied', 'The object does not exist. S3 answers 403 because the visitor may not list the bucket.') : fail(404, 'NoSuchKey', `There is no object named ${k}.`)
     if (isArchived(o, now)) return fail(403, 'InvalidObjectState', 'The object is archived. Restore it first.')
-    if (o.encryption === 'SSE-KMS' && !query) return fail(400, 'InvalidArgument', 'Anonymous visitors cannot read objects encrypted with SSE-KMS, because the request must be signed.')
+    if (o.customerKey) return fail(400, 'InvalidRequest', 'The object was stored with SSE-C. Send the key in the request headers. A browser link cannot do that.')
+    if (/KMS/.test(o.encryption ?? '') && !query) return fail(400, 'InvalidArgument', 'Anonymous visitors cannot read objects encrypted with a KMS key, because the request must be signed.')
     return { status: 200, code: 'OK', detail: `${CLASSES[classOf(o)].label} · ${o.encryption ?? 'SSE-S3'}`, body: o.body }
   }
   if (!site) return key ? open(key) : fail(403, 'AccessDenied', 'Add an object key to the URL.')

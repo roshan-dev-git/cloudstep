@@ -10,9 +10,9 @@ export interface Volume {
 }
 export interface Snapshot {
   id: string; name: string; volumeId: string; size: number; encrypted: boolean; web?: boolean
-  state: 'pending' | 'completed'; tier: 'standard' | 'archive' | 'restoring'; since: number; deleted?: number
+  state: 'pending' | 'completed'; tier: 'standard' | 'archive' | 'restoring'; since: number; deleted?: number; /** 'public' or an account ID. */ shared?: string
 }
-export interface Image { id: string; name: string; base: string; snapshotId: string; web?: boolean; /** Software and files copied from the source instance. */ disk?: Guest; state: 'pending' | 'available'; since: number }
+export interface Image { id: string; name: string; base: string; snapshotId: string; web?: boolean; /** Software and files copied from the source instance. */ disk?: Guest; state: 'pending' | 'available'; since: number; shared?: string }
 export interface MountTarget { subnetId: string; groupId: string }
 export interface FileSystem { id: string; name: string; oneZone: string; performance: 'generalPurpose' | 'maxIO'; throughput: 'elastic' | 'bursting' | 'provisioned'; encrypted: boolean; iaDays: number; targets: MountTarget[]; mounts: string[]; files: { name: string; by: string }[] }
 
@@ -102,7 +102,7 @@ export function createSnapshot(s: State, volumeId: string, name: string, now = D
 export function copySnapshot(s: State, id: string, encrypted: boolean, now = Date.now()): State {
   const from = must(s.snapshots, x => x.id === id && !x.deleted, 'Snapshot not found.')
   need(from.state === 'completed' && from.tier === 'standard', 'The snapshot must be completed and in the standard tier.')
-  const copy: Snapshot = { ...from, id: newId('snap'), name: 'Copy of ' + (from.name || from.id), encrypted: encrypted || from.encrypted, state: 'pending', since: now }
+  const copy: Snapshot = { ...from, id: newId('snap'), name: 'Copy of ' + (from.name || from.id), shared: undefined, encrypted: encrypted || from.encrypted, state: 'pending', since: now }
   return log({ ...s, snapshots: [...s.snapshots, copy] }, `CopySnapshot ${id} to ${copy.id}`, now)
 }
 const inSnapshot = (s: State, id: string, next: (x: Snapshot) => Snapshot): State => ({ ...s, snapshots: s.snapshots.map(x => (x.id === id ? next(x) : x)) })
@@ -126,6 +126,14 @@ export function setRecycleBin(s: State, days: number, now = Date.now()): State {
 }
 
 // ---- AMIs ----
+/** Shares an AMI or a snapshot with an account, with everyone ('public') or with nobody (''). */
+export function share(s: State, id: string, to: string, now = Date.now()): State {
+  const image = s.images.find(m => m.id === id), snap = must(s.snapshots, x => x.id === (image?.snapshotId ?? id), 'Not found.')
+  need(!to || to === 'public' || /^\d{12}$/.test(to), 'Enter a 12-digit account ID, or public.')
+  need(to !== 'public' || !snap.encrypted, 'InvalidParameter: encrypted snapshots and their AMIs cannot be public.')
+  const next = { shared: to || undefined }
+  return log(image ? { ...s, images: s.images.map(m => (m.id === id ? { ...m, ...next } : m)) } : { ...s, snapshots: s.snapshots.map(x => (x.id === id ? { ...x, ...next } : x)) }, `${image ? 'ModifyImageAttribute' : 'ModifySnapshotAttribute'} ${id} · ${to || 'private'}`, now)
+}
 export function createImage(s: State, instanceId: string, name: string, now = Date.now()): State {
   const i = must(s.instances, x => x.id === instanceId, 'Choose an instance.')
   need(i.state === 'running' || i.state === 'stopped', 'The instance must be running or stopped.')
